@@ -71,7 +71,7 @@ Testy: `composer test` (bez MySQL) albo
 ### Docker
 
 ```bash
-cp config/proteza.example.php .env   # uzupełnij PROTEZA_* (patrz sekcja env)
+cp .env.example .env   # uzupełnij sekrety (patrz komentarze w pliku)
 docker compose up -d --build
 ```
 

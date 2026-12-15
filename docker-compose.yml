@@ -1,6 +1,6 @@
 # Proteza API dla Apilo — kompletne środowisko: MySQL + web + worker.
 #
-#   cp config/proteza.example.php .env   # uzupełnij PROTEZA_* (sekrety!)
+#   cp .env.example .env   # uzupełnij sekrety (MYSQL_*, PROTEZA_SECRET, ...)
 #   docker compose up -d --build
 #
 # Sekrety idą TYLKO przez env (.env nie wchodzi do gita — patrz .gitignore).
