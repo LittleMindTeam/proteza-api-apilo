@@ -31,16 +31,24 @@ final class Envelope
         return array_merge(['success' => true, 'jobId' => $jobId], $extra);
     }
 
-    /** Błąd: HTTP <status> + success:false + error.{code,message,status}. */
-    public static function error(string $code, string $message, int $status): array
+    /**
+     * Błąd: HTTP <status> + success:false + error.{code,message,status}.
+     *
+     * @param array $extra Pola dodatkowe w error (kontrakt: np.
+     *                     nextAttemptAt przy kodach login_* / 429).
+     */
+    public static function error(string $code, string $message, int $status, array $extra = []): array
     {
         return [
             'success' => false,
-            'error' => [
-                'code'    => $code,
-                'message' => $message,
-                'status'  => $status,
-            ],
+            'error'   => array_merge(
+                [
+                    'code'    => $code,
+                    'message' => $message,
+                    'status'  => $status,
+                ],
+                $extra
+            ),
         ];
     }
 }
