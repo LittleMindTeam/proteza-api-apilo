@@ -42,6 +42,30 @@ return [
         'wait_seconds' => 25,
     ],
 
+    // Rate-limity [limit, okno_s] per REMOTE_ADDR (API §5)
+    'limits' => [
+        'global' => [180, 60],
+        'health' => [120, 60],
+        'twofa'  => [10, 600],     // POST /session/2fa (po bramce)
+    ],
+
+    'queue' => [
+        'sweep_on_request' => true, // queued >3 s odbierane przy żądaniu z Bearerem
+        'inline_budget_s'  => 55,   // budżet ?wait=1 (nginx zrywa po 60 s)
+    ],
+
+    'gate' => [
+        'alerts' => true,           // maile alert/blocked i alert/unblock
+    ],
+
+    'keepalive' => [
+        'enabled' => true,          // co 15 min: sonda sesji + auto-handshake
+    ],
+
+    'session' => [
+        'mode' => 'shared',         // shared | own — klucz jar cookies
+    ],
+
     'features' => [
         'sms_bridge' => true,
         'document'   => false,
