@@ -1,0 +1,7 @@
+/vendor/
+/config/proteza.php
+/.env
+*.log
+.DS_Store
+.phpunit.result.cache
+.phpunit.cache/
