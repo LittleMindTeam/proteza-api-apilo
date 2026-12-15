@@ -105,6 +105,16 @@ final class App
             $configured = ('' !== $login && '' !== $pass);
             $hasSession = $configured && $ctx->store->exists($login);
 
+            // ?probe=1 — żywa sonda panelu (kosztuje request, zero SMS).
+            // UWAGA: PRZED złożeniem odpowiedzi — stan sesji liczony jest
+            // po sondzie, żeby /session/status od razu pokazywał jej wynik.
+            $probe = null;
+            if ('1' === (string) ($request->getQueryParams()['probe'] ?? '')) {
+                $probe = null !== $ctx->probe
+                    ? (array) ($ctx->probe)()
+                    : ['result' => 'not_configured', 'state' => 'unknown'];
+            }
+
             $body = Envelope::success([
                 'state'       => self::sessionState($ctx),
                 'configured'  => $configured,
@@ -120,11 +130,7 @@ final class App
                 'gate'        => $ctx->gate->status(),
             ]);
 
-            // ?probe=1 — żywa sonda panelu (kosztuje request, zero SMS).
-            if ('1' === (string) ($request->getQueryParams()['probe'] ?? '')) {
-                $probe = null !== $ctx->probe
-                    ? (array) ($ctx->probe)()
-                    : ['result' => 'not_configured', 'state' => 'unknown'];
+            if (null !== $probe) {
                 $body['probe'] = $probe;
             }
 
@@ -258,7 +264,22 @@ final class App
                 if (null === $ctx->twoFactor) {
                     return ['success' => false, 'code' => 'login_unavailable'];
                 }
-                return (array) ($ctx->twoFactor)(''); // '' = kod z mostu SMS
+                // Auto-handshake JEST próbą logowania — bramka jak w handlerze
+                // /session/2fa (lock, cooldowny, licznik reject). Odmowa = zero
+                // żądań do panelu i zero SMS.
+                $refusal = $ctx->gate->begin('handshake');
+                if (null !== $refusal) {
+                    return ['success' => false, 'code' => (string) $refusal['code']];
+                }
+                try {
+                    $result = (array) ($ctx->twoFactor)(''); // '' = kod z mostu SMS
+                } catch (\Throwable $e) {
+                    $ctx->gate->end('none');
+                    throw $e;
+                }
+                $ok = !empty($result['success']);
+                $ctx->gate->end((string) ($result['gateOutcome'] ?? ($ok ? 'ok' : 'infra')));
+                return $result;
             });
 
             return self::json($response, 200, Envelope::success([
