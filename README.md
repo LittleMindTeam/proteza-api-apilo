@@ -2,6 +2,10 @@
 
 **Proteza API dla Apilo — samodzielny serwis + biblioteka.**
 
+> Unofficial third-party tool, not affiliated with Apilo Sp. z o.o.
+> „Apilo” jest znakiem towarowym Apilo Sp. z o.o.; projekt używa tej nazwy
+> wyłącznie w celach identyfikacyjnych.
+
 Standalone system, który daje panelowi Apilo porządne API REST: asynchroniczną
 kolejkę zadań z idempotencją, bramkę sesji panelu (cooldown / lockout / 2FA),
 most SMS dla kodów jednorazowych i jednolitą kopertę odpowiedzi.
