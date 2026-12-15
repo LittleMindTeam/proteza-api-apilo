@@ -42,8 +42,9 @@ final class AuthMiddleware implements MiddlewareInterface
 
         // Webhook SMS — sekret dostawcy (X-Webhook-Secret) sprawdza sam
         // handler: dostawca nie zna naszego Bearer-a i nie musi go znać.
-        // Ścieżka poza /internal/*, więc tu tylko przepuszczamy dalej.
-        if ('/webhook/sms' === $path) {
+        // Tylko POST: GET idzie zwykłą ścieżką (401/405 bez obchodzenia
+        // auth — żaden oracle istnienia trasy dla anonima).
+        if ('/webhook/sms' === $path && 'POST' === $request->getMethod()) {
             return $handler->handle($request->withAttribute('auth_scope', 'webhook'));
         }
 

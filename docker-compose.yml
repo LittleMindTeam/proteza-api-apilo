@@ -1,0 +1,70 @@
+# Proteza API dla Apilo — kompletne środowisko: MySQL + web + worker.
+#
+#   cp config/proteza.example.php .env   # uzupełnij PROTEZA_* (sekrety!)
+#   docker compose up -d --build
+#
+# Sekrety idą TYLKO przez env (.env nie wchodzi do gita — patrz .gitignore).
+
+services:
+  mysql:
+    image: mysql:8.0
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-proteza}
+      MYSQL_USER: ${MYSQL_USER:-proteza}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?ustaw MYSQL_PASSWORD w .env}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?ustaw MYSQL_ROOT_PASSWORD w .env}
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      # TCP (nie socket): tymczasowy serwer inicjalizacji MySQL słucha tylko
+      # na socket — ping przez socket przechodził ZA WCZEŚNIE i worker
+      # startował z "connection refused".
+      test: ["CMD-SHELL", "mysqladmin ping -h127.0.0.1 -P3306 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+
+  web:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "${PROTEZA_PORT:-8080}:80"
+    environment: &proteza_env
+      PROTEZA_DB_DSN: "mysql:host=mysql;dbname=${MYSQL_DATABASE:-proteza}"
+      PROTEZA_DB_USER: ${MYSQL_USER:-proteza}
+      PROTEZA_DB_PASS: ${MYSQL_PASSWORD:?}
+      PROTEZA_SECRET: ${PROTEZA_SECRET:?ustaw PROTEZA_SECRET (apa_+48hex)}
+      PROTEZA_INTERNAL_SECRET: ${PROTEZA_INTERNAL_SECRET:?ustaw PROTEZA_INTERNAL_SECRET (api_+48hex)}
+      PROTEZA_BASE_URL: ${PROTEZA_BASE_URL:-http://web}
+      PROTEZA_ENV: ${PROTEZA_ENV:-prod}
+      PROTEZA_APILO_API_ENDPOINT: ${PROTEZA_APILO_API_ENDPOINT:-}
+      PROTEZA_APILO_ACCESS_TOKEN: ${PROTEZA_APILO_ACCESS_TOKEN:-}
+      PROTEZA_APILO_PANEL_BASE: ${PROTEZA_APILO_PANEL_BASE:-}
+      PROTEZA_APILO_UI_LOGIN: ${PROTEZA_APILO_UI_LOGIN:-}
+      PROTEZA_APILO_UI_PASSWORD: ${PROTEZA_APILO_UI_PASSWORD:-}
+      PROTEZA_SMS_WEBHOOK_SECRET: ${PROTEZA_SMS_WEBHOOK_SECRET:-}
+      PROTEZA_MAIL_FROM: ${PROTEZA_MAIL_FROM:-proteza@localhost}
+      PROTEZA_MAIL_ADMIN: ${PROTEZA_MAIL_ADMIN:-}
+    depends_on:
+      mysql:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "php", "-r", "exit(@file_get_contents('http://127.0.0.1/health') ? 0 : 1);"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  worker:
+    build: .
+    restart: unless-stopped
+    command: ["php", "bin/proteza", "queue:work", "--sleep", "2"]
+    environment: *proteza_env
+    depends_on:
+      mysql:
+        condition: service_healthy
+      web:
+        condition: service_started
+
+volumes:
+  mysql-data:

@@ -55,7 +55,7 @@ jobs:
           --health-timeout=5s
           --health-retries=20
     env:
-      PROTEZA_TEST_DSN: "mysql:host=127.0.0.1;port=3306;dbname=proteza_test"
+      PROTEZA_TEST_DSN: "mysql:host=127.0.0.1;port=3306;dbname=proteza_test;charset=utf8mb4"
       PROTEZA_TEST_USER: root
       PROTEZA_TEST_PASS: root
     steps:

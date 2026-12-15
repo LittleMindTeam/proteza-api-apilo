@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace ProtezaApi;
 
-use GuzzleHttp\Client as GuzzleClient;
-use GuzzleHttp\Exception\GuzzleException;
 use ProtezaApi\Apilo\ApiloClient;
 use ProtezaApi\Apilo\ApiloRest;
 use ProtezaApi\Apilo\MapCache;
@@ -19,6 +17,7 @@ use ProtezaApi\Http\Ctx;
 use ProtezaApi\Http\Limits\ArrayRateLimiter;
 use ProtezaApi\Infra\Http\CurlPanelTransport;
 use ProtezaApi\Infra\Http\GuzzleHttpClient;
+use ProtezaApi\Infra\Http\LoopbackSpawner;
 use ProtezaApi\Infra\Log\ErrorLogLogger;
 use ProtezaApi\Infra\Settings\PdoSettings;
 use ProtezaApi\Infra\Sms\WebhookSmsSource;
@@ -26,6 +25,7 @@ use ProtezaApi\Infra\Storage\ArrayStorage;
 use ProtezaApi\Infra\Storage\PdoStorage;
 use ProtezaApi\Ports\Clock\SystemClock;
 use ProtezaApi\Ports\Settings\ArraySettings;
+use ProtezaApi\Ports\Settings\LockableSettingsInterface;
 use ProtezaApi\Ports\Settings\SettingsInterface;
 use ProtezaApi\Queue\JobRepository;
 use ProtezaApi\Queue\JobRunner;
@@ -77,7 +77,7 @@ final class Bootstrap
         $storage = self::storage($config, $pdo);
 
         $jobs = new JobRepository($storage, $clock);
-        $runner = new JobRunner($jobs, $clock, $settings, $logger, self::spawner($config, $logger));
+        $runner = new JobRunner($jobs, $clock, $settings, $logger, self::spawner($settings, $logger));
 
         $store = new SessionStore($settings);
         $gate = new SessionGate(
@@ -177,13 +177,19 @@ final class Bootstrap
                 (string) ($config['storage']['pass'] ?? ''),
                 [\PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION]
             );
+            // Tabele są utf8mb4 — bez NAMES na MariaDB/MySQL 5.7 (domyślne
+            // latin1) polskie znaki w payloadach wchodziłyby jako mojibake
+            // bez żadnego błędu. Twardo, niezależnie od DSN/operatora.
+            if (str_contains(strtolower($dsn), 'mysql')) {
+                $pdo->exec("SET NAMES utf8mb4");
+            }
         } catch (\PDOException $e) {
             throw new \RuntimeException('Brak połączenia z bazą: ' . $e->getMessage(), 0, $e);
         }
         return $pdo;
     }
 
-    private static function settings(array $config, ?\PDO $pdo): SettingsInterface
+    private static function settings(array $config, ?\PDO $pdo): LockableSettingsInterface
     {
         if (null === $pdo) {
             return new ArraySettings($config);
@@ -195,6 +201,8 @@ final class Bootstrap
             throw new \RuntimeException(
                 'Tabela ustawień `' . $table . '` nie istnieje — uruchom: php bin/proteza install', 0, $e
             );
+        } catch (\InvalidArgumentException $e) {
+            throw new \RuntimeException('storage.settings_table: niepoprawna nazwa tabeli: ' . $table, 0, $e);
         }
     }
 
@@ -219,42 +227,28 @@ final class Bootstrap
     }
 
     /**
-     * Nieblokujący spawner: POST {app.base_url}/internal/jobs/{id}/run
-     * z sekretem wewnętrznym. Timeout żądania ~250 ms (klient odpuści,
-     * serwer kończy job w tle); on-request sweep jest siecią bezpieczeństwa.
-     * Bez base_url albo bez internal_secret → brak spawnu (dispatch inline).
+     * Nieblokujący spawner loopback (patrz LoopbackSpawner: 2xx = sukces,
+     * read-timeout = sukces, reszta = false → dispatch inline).
      *
-     * @return callable(string): bool|null
+     * Sekret i base_url czytane ze SettingsInterface (overlay z bazy),
+     * tak samo jak w Ctx — jedno źródło prawdy dla spawnera i AuthMiddleware.
+     *
+     * Bez base_url albo bez internal_secret → brak spawnu (dispatch inline).
      */
-    private static function spawner(array $config, LoggerInterface $logger): ?callable
+    private static function spawner(SettingsInterface $settings, LoggerInterface $logger): ?LoopbackSpawner
     {
-        $base = rtrim((string) ($config['app']['base_url'] ?? ''), '/');
-        $secret = (string) ($config['auth']['internal_secret'] ?? '');
+        $base = rtrim((string) $settings->get('app.base_url', ''), '/');
+        $secret = (string) $settings->get('auth.internal_secret', '');
         if ('' === $base || '' === $secret) {
             return null;
         }
 
-        $http = new GuzzleClient(['http_errors' => false, 'connect_timeout' => 5]);
-        $timeoutMs = (int) ($config['queue']['spawn_timeout_ms'] ?? 250);
-
-        return static function (string $id) use ($http, $base, $secret, $timeoutMs, $logger): bool {
-            try {
-                $http->request('POST', $base . '/internal/jobs/' . rawurlencode($id) . '/run', [
-                    'headers' => ['Authorization' => 'Bearer ' . $secret],
-                    'timeout' => $timeoutMs / 1000,
-                    'connect_timeout' => min(5.0, $timeoutMs / 1000 + 1),
-                ]);
-                return true;
-            } catch (GuzzleException $e) {
-                // Timeout klienta („cURL error 28" / „timed out") = żądanie
-                // poszło, serwer kończy job w tle → traktujemy jako sukces.
-                if (str_contains($e->getMessage(), 'error 28') || str_contains($e->getMessage(), 'timed out')) {
-                    return true;
-                }
-                $logger->warning('spawn loopback nieudany', ['jobId' => $id, 'error' => $e->getMessage()]);
-                return false;
-            }
-        };
+        return new LoopbackSpawner(
+            $base,
+            $secret,
+            (int) $settings->get('queue.spawn_timeout_ms', 250),
+            $logger,
+        );
     }
 
     /**

@@ -319,8 +319,9 @@ final class App
      *
      * Auth: `X-Webhook-Secret: <sms.webhook_secret>` ALBO
      * `Authorization: Bearer <internal secret>` (klient, który umie
-     * wysłać nagłówek Authorization). Pusty sekret w konfiguracji =
-     * webhook wyłączony (401 — nie ujawniamy stanu konfiguracji).
+     * wysłać nagłówek Authorization). Pusty `sms.webhook_secret` =
+     * webhook dostępny WYŁĄCZNIE przez internal Bearer (brak nagłówka
+     * albo zły sekret → 401 — nie ujawniamy stanu konfiguracji).
      *
      * Body (JSON): {from, text, receivedAt?} — receivedAt unix ts
      * (domyślnie zegar serwisu). Odpowiedź 202: SMS w skrzynce.
@@ -363,6 +364,12 @@ final class App
             $text = trim((string) ($parsed['text'] ?? ''));
             if ('' === $from || '' === $text || mb_strlen($from) > 64 || mb_strlen($text) > 4096) {
                 throw HttpError::of('invalid_sms_payload', 'Payload SMS musi mieć pola from i text (do 64/4096 znaków).', 422);
+            }
+            // Zły UTF-8 (np. body application/x-www-form-urlencoded w złym
+            // kodowaniu): odrzucamy, zanim trafi do KV — inaczej ring buffer
+            // musiałby przechować zniekształcenia.
+            if (!mb_check_encoding($from, 'UTF-8') || !mb_check_encoding($text, 'UTF-8')) {
+                throw HttpError::of('invalid_sms_payload', 'Pola from i text muszą być poprawnym UTF-8.', 422);
             }
             $at = isset($parsed['receivedAt']) ? (int) $parsed['receivedAt'] : null;
             if (null !== $at && ($at <= 0 || $at > $ctx->clock->now() + 300)) {

@@ -135,6 +135,30 @@ final class WebhookSmsHttpTest extends TestCase
         self::assertCount(0, iterator_to_array($this->sms->since(0), false));
     }
 
+    public function testInvalidUtf8PayloadIs422(): void
+    {
+        // Body form-urlencoded z błędnym UTF-8 (0xB1 bez kontynuacji) —
+        // odrzucamy 422, zanim zniekształcenie trafiłoby do ring buffera.
+        $body = 'from=%2B48500111222&text=' . rawurlencode("kod \xB1 zly");
+        [$status, $resp] = $this->h->request('POST', '/webhook/sms', [
+            'headers' => ['X-Webhook-Secret' => 'whsec_test'],
+            'body' => $body,
+            'contentType' => 'application/x-www-form-urlencoded',
+        ]);
+        self::assertSame(422, $status);
+        self::assertSame('invalid_sms_payload', $resp['error']['code']);
+        self::assertCount(0, iterator_to_array($this->sms->since(0), false), 'zły UTF-8 nie trafia do skrzynki');
+    }
+
+    public function testGetOnWebhookPathRequiresAuth(): void
+    {
+        // Bypass auth dotyczy tylko POST — GET bez tokenu idzie zwykłą
+        // ścieżką (401, nie 405: brak oracle istnienia trasy dla anonima).
+        [$status, $body] = $this->h->request('GET', '/webhook/sms');
+        self::assertSame(401, $status);
+        self::assertSame('missing_token', $body['error']['code']);
+    }
+
     public function testBridgeReadsCodeDeliveredByWebhook(): void
     {
         // Pełny przepływ: webhook → skrzynka → most 2FA znajduje kod.

@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace ProtezaApi\Infra\Sms;
 
 use ProtezaApi\Ports\Clock\ClockInterface;
-use ProtezaApi\Ports\Settings\SettingsInterface;
+use ProtezaApi\Ports\Settings\LockableSettingsInterface;
 use ProtezaApi\Ports\Sms\InboundSms;
 use ProtezaApi\Ports\Sms\SmsSourceInterface;
 
@@ -29,7 +29,7 @@ final class WebhookSmsSource implements SmsSourceInterface
     public const DEFAULT_MAX = 100;
 
     public function __construct(
-        private readonly SettingsInterface $settings,
+        private readonly LockableSettingsInterface $settings,
         private readonly ClockInterface $clock,
     ) {
     }
@@ -43,26 +43,37 @@ final class WebhookSmsSource implements SmsSourceInterface
     /**
      * Dopisuje SMS do skrzynki (wywoływane przez trasę webhooka).
      *
+     * Read-modify-write pod lockiem `sms.inbox` (LockableSettingsInterface):
+     * dwa równoległe webhooki (typowe: dwa SMS-y w trakcie jednej próby
+     * 2FA) nadpisałyby się nawzajem i przegrany kod = timeout 2FA.
+     * Pod lockiem odczyt jest zawsze świeży (refresh w locked()).
+     *
      * @return int Pozycja SMS-a w skrzynce (0 = najstarszy).
      */
     public function push(string $from, string $text, ?int $receivedAt = null): int
     {
-        $inbox = $this->inbox();
-        $inbox[] = [
-            'from'   => $from,
-            'text'   => $text,
-            'at'     => $receivedAt ?? $this->clock->now(),
-            'source' => 'webhook',
-        ];
+        return (int) $this->settings->locked(
+            self::INBOX_KEY,
+            function () use ($from, $text, $receivedAt): int {
+                $inbox = $this->inbox();
+                $inbox[] = [
+                    'from'   => $from,
+                    'text'   => $text,
+                    'at'     => $receivedAt ?? $this->clock->now(),
+                    'source' => 'webhook',
+                ];
 
-        // Ring buffer: przycinamy od przodu (najstarsze wypadają).
-        $cap = $this->cap();
-        if (count($inbox) > $cap) {
-            $inbox = array_slice($inbox, -$cap);
-        }
+                // Ring buffer: przycinamy od przodu (najstarsze wypadają).
+                $cap = $this->cap();
+                if (count($inbox) > $cap) {
+                    $inbox = array_slice($inbox, -$cap);
+                }
 
-        $this->settings->set(self::INBOX_KEY, $inbox);
-        return count($inbox) - 1;
+                $this->settings->set(self::INBOX_KEY, $inbox);
+                return count($inbox) - 1;
+            },
+            5,
+        );
     }
 
     public function since(int $since): iterable

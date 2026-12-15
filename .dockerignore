@@ -1,0 +1,12 @@
+# Nie pakujemy do obrazu: dev-dependencies, sekrety, śmieci.
+.git
+.github
+vendor
+tests
+*.log
+.env
+config/proteza.php
+.phpunit.result.cache
+.phpunit.cache
+docker-compose.yml
+README.md

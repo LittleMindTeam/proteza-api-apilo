@@ -33,7 +33,7 @@ return [
     ],
 
     'storage' => [
-        'dsn'  => getenv('PROTEZA_DB_DSN') ?: 'mysql:host=127.0.0.1;dbname=proteza',
+        'dsn'  => getenv('PROTEZA_DB_DSN') ?: 'mysql:host=127.0.0.1;dbname=proteza;charset=utf8mb4',
         'user' => getenv('PROTEZA_DB_USER') ?: 'proteza',
         'pass' => getenv('PROTEZA_DB_PASS') ?: '',
         // Nazwy tabel (walidowane przez PdoStorage/PdoSettings).
@@ -76,6 +76,7 @@ return [
     'queue' => [
         'sweep_on_request' => true, // queued >3 s odbierane przy żądaniu z Bearerem
         'inline_budget_s'  => 55,   // budżet ?wait=1 (nginx zrywa po 60 s)
+        'spawn_timeout_ms' => 250,  // ile client czeka na loopback /internal/jobs (0 = bez spawnu)
     ],
 
     'gate' => [

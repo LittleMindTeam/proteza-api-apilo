@@ -7,9 +7,16 @@ namespace ProtezaApi\Ports\Settings;
 /**
  * Konfiguracja w pamięci — testy i tryb `--dry-run` CLI.
  * Ścieżki z kropką działają jak w implementacji produkcyjnej.
+ *
+ * `locked()` = pass-through: jeden proces, zero współbieżności.
  */
-final class ArraySettings implements SettingsInterface
+final class ArraySettings implements LockableSettingsInterface
 {
+    public function locked(string $lockKey, callable $fn, int $timeoutSeconds = 5): mixed
+    {
+        return $fn();
+    }
+
     /** @param array<string, mixed> $values */
     public function __construct(private array $values = [])
     {

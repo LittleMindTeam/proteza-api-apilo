@@ -16,6 +16,8 @@ abstract class BootedCommand extends Command
 {
     private static ?Ctx $ctx = null;
 
+    private static ?bool $volatile = null;
+
     protected function ctx(): Ctx
     {
         return self::$ctx ??= Bootstrap::boot(Bootstrap::config());
@@ -24,7 +26,9 @@ abstract class BootedCommand extends Command
     /** true = storage.dsn pusty (ArrayStorage, stan per proces). */
     protected function volatile(): bool
     {
-        $config = Bootstrap::config();
-        return '' === (string) ($config['storage']['dsn'] ?? '');
+        // Cache: wczytywanie configu ponownie = drugi side-effect getenv
+        // w pliku konfiguracyjnym przy każdym wywołaniu.
+        return self::$volatile ??= ''
+            === (string) (Bootstrap::config()['storage']['dsn'] ?? '');
     }
 }

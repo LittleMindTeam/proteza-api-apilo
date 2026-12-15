@@ -2,51 +2,131 @@
 
 **Proteza API dla Apilo — samodzielny serwis + biblioteka. Bez WordPressa.**
 
-A standalone system that gives an Apilo panel a proper REST API: an async job
-queue with idempotency, a session gate with cooldown/lockout protection, a
-2FA/SMS bridge with pluggable providers, and one uniform response envelope.
+Standalone system, który daje panelowi Apilo porządne API REST: asynchroniczną
+kolejkę zadań z idempotencją, bramkę sesji panelu (cooldown / lockout / 2FA),
+most SMS dla kodów jednorazowych i jednolitą kopertę odpowiedzi.
 
-> **Status: w budowie** (ekstrakcja logiki z działającej wtyczki
-> `apilo-proteza-api` — 658 asercji testów, które przechodzą na DEV).
-> Wtyczka WP pozostaje osobnym, działającym projektem — ten repo jest jej
-> samodzielnym odpowiednikiem.
+Powstał przez ekstrakcję logiki z działającej wtyczki WP `apilo-proteza-api`
+(wtyczka zostaje osobnym, działającym projektem — tu ani tam nie ma
+zależności między projektami). Logika przenoszona 1:1, wołania WordPressa
+wycięte na porty (`Ports/`).
 
-## Co dostajesz (kiedy skończymy)
+> **Status: kompletny MVP** — wszystkie fazy zbudowane i przetestowane
+> (283 testów / 1062 asercji zielone, w tym integracja MySQL). Znane luki
+> opisuje sekcja „Znane luki”.
+
+## Co jest w środku
 
 | Element | Opis |
 |---|---|
 | **Kontrakt REST** | `Bearer` + rate-limit, envelope `{success, error:{code}}`, `202 {jobId}`, `?wait=1`, `dry_run`, `Idempotency-Key` |
-| **Kolejka** | backoff, sweep osieroconych zadań, idempotentne ponowienia — storage przez port (`PdoStorage` / MySQL) |
-| **SessionGate** | maszyna stanów sesji panelu: cooldown, lockout, least-disclosure `/health` |
-| **Most SMS 2FA** | własny REST-webhook + wymienialne źródła SMS (`SmsSourceInterface`), konfigurowalny nadawca/wzorzec kodu/czasy |
-| **CLI** | `bin/proteza` — status, kolejkowanie, uruchom serwisu |
-| **Dashboard** | lekki panel HTTP: kolejka, logi, sesja |
+| **Kolejka** | atomiczny claim, backoff, sweep osieroconych zadań, idempotencja scope'owana `sha256(op\|order\|klucz)`; storage przez port (`PdoStorage`/MySQL albo `ArrayStorage`/dev) |
+| **SessionGate** | maszyna stanów sesji panelu: lock, cooldowny 300/900/3600, lockout po 4 rejectach, least-disclosure `/health` |
+| **2FA panelu** | `ApiloClient` + transport cURL z jarem cookie, auto-handshake z keepalive'u, bramka przed rate-limitem |
+| **Most SMS 2FA** | webhook `POST /webhook/sms` → skrzynka (ring buffer) → `SmsOtpBridge` wybiera świeży kod; wymienialne źródła (`SmsSourceInterface`) |
+| **Warstwa REST Apilo** | `ApiloRest` (OAuth Bearer, deadline inline), 4 słowniki przez `MapCache` (stale-while-error, backoff), proxy odczytów, mutacja `order.status` |
+| **CLI** | `bin/proteza` — install / health / queue:work / queue:run / queue:recent / maps:refresh |
+| **Dashboard** | `public/dashboard.html` — health, sesja, lookup joba, słownik statusów (sekret tylko w localStorage) |
 
 ## Architektura
 
 ```
 src/
-├── Core/       # kontrakt odpowiedzi, wzorce domenowe (bez zależności)
-├── Ports/      # interfejsy: Clock, Settings, Http, Storage, Scheduler, Sms, Mailer
-├── Infra/      # implementacje portów (Guzzle, PDO, syslog...)
-├── Queue/      # runner zadań + backoff + sweep
-├── Gate/       # SessionGate
-├── Http/       # Slim: trasy, middleware (auth, rate-limit, envelope)
-├── Domain/Apilo/  # klient panelu i payloady Apilo
-└── Cli/        # konsola
+├── Bootstrap.php  # złożenie serwisu z config (jedyne miejsce z concrete)
+├── Core/          # Envelope + Deadline (kontrakt odpowiedzi, budżet inline)
+├── Ports/         # interfejsy: Clock, Settings, Http, Storage, Scheduler, Sms, Mailer
+├── Infra/         # implementacje: Guzzle, PDO/MySQL, cURL panelu, webhook SMS,
+│                  #   NativeMailer, ErrorLogLogger
+├── Queue/         # JobRepository + JobRunner (claim/backoff/sweep/spawn)
+├── Gate/          # SessionGate, Keepalive, SessionStore (jar sesji)
+├── Apilo/         # ApiloClient (panel/2FA), ApiloRest, MapCache, MapResolver,
+│                  #   OrderStatusOp, SmsOtpBridge
+├── Http/          # Slim: trasy, AuthMiddleware, RateLimit, Ctx, OpDispatcher
+└── Cli/           # komendy Symfony Console
+bin/proteza        # CLI
+public/            # front controller + dashboard (Apache/nginx docroot)
+config/            # proteza.example.php (wzór) + proteza.docker.php (env)
+tests/             # PHPUnit (unit + HTTP + integracja MySQL gate'owana DSN)
 ```
 
-Logika przenoszona jest 1:1 z wtyczki (tam: `includes/`), z wołań WordPressa
-wyciętych na porty. Wtyczka nie jest zależna od tego repo ani odwrotnie.
-
-## Szybki start (docelowo)
+## Szybki start
 
 ```bash
 composer install
-cp config/proteza.example.php config/proteza.php   # uzupełnij sekrety
-bin/proteza serve
-composer test
+cp config/proteza.example.php config/proteza.php   # uzupełnij sekrety!
+php bin/proteza install                           # DDL tabel (wymaga MySQL)
+php -S 127.0.0.1:8080 -t public                   # albo: composer serve
+php bin/proteza queue:work                        # worker kolejki (drugi terminal)
 ```
+
+Sekrety (generuj, nie kopiuj z przykładu):
+
+```bash
+php -r 'echo "apa_".bin2hex(random_bytes(24), "\n", "api_".bin2hex(random_bytes(24), "\n");'
+```
+
+Testy: `composer test` (bez MySQL) albo
+`PROTEZA_TEST_DSN='mysql:host=…;dbname=…' composer test` (z integracją).
+
+### Docker
+
+```bash
+cp config/proteza.example.php .env   # uzupełnij PROTEZA_* (patrz sekcja env)
+docker compose up -d --build
+```
+
+`docker-compose` stawia: **mysql** (dane na wolumenie), **web**
+(Apache + PHP-FPM-less, docroot `public/`, healthcheck `/health`) i
+**worker** (`bin/proteza queue:work`). Konfiguracja kontenera czyta samo
+zmienne środowiskowe (`config/proteza.docker.php` — zero sekretów w repo).
+
+## Konfiguracja
+
+Wzór: [`config/proteza.example.php`](config/proteza.example.php) — sekcje
+`server`, `app` (`env`, `base_url` do loopbacka spawnera), `mail`, `auth`
+(`secret` = `apa_`+48hex, `internal_secret` = `api_`+48hex), `storage`
+(`dsn` pusty = tryb Array bez MySQL), `apilo` (`api_endpoint` = host BEZ
+`/rest/api`, `access_token`), `sms`, `limits`, `queue`, `gate`, `keepalive`,
+`session`, `features`.
+
+Ścieżkę pliku ustawia env `PROTEZA_CONFIG` (domyślnie `config/proteza.php`).
+
+## HTTP — trasy
+
+Pełny kontrakt (koperta, autoryzacja, kody błędów): [docs/API.md](docs/API.md).
+
+```
+GET  /health                       publiczny, least-disclosure
+GET  /session/status               main Bearer, ?probe=1 = żywa sonda
+POST /session/2fa                  main Bearer, bramka przed rate-limitem
+POST /session/unblock              main Bearer, {confirm:"unblock"}
+GET  /jobs/{id}                    main Bearer
+GET  /orders/statuses|payment-types|tags|documents/map   słowniki (MapCache)
+GET  /orders                       list + filtr (proxy REST Apilo)
+GET  /orders/{id}                  szczegóły
+POST /orders/{id}/status           mutacja przez kolejkę (idempotencja)
+POST /webhook/sms                  X-Webhook-Secret albo internal Bearer → 202
+POST /internal/jobs/{id}/run       internal Bearer (loopback spawnera)
+POST /internal/session/probe       internal Bearer (keepalive)
+```
+
+## Znane luki (świadome, nie przypadki)
+
+1. **`sms.driver=pull` niezaimplementowany** — działa tylko `webhook`
+   (bootstrap loguje warning i nie podpina źródła).
+2. **Brak panel-fallbacku mutacji** — błąd 401/403/5xx z REST nie jest
+   ratowany przez panel UI (w wtyczce była faza C); kończy się jako
+   `status_change_failed`.
+3. **OAuth refresh tokena nie podpięty** — seam `ApiloRest::refresher`
+   pusty, 401 = pojedynczy retry bez odświeżenia (wymaga znanego endpointu
+   tokena).
+4. **Tylko `order.status` z mutacji** — pozostałe operacje wtyczki
+   (ceny, pozycje, tagi, dokumenty) nieprzeniesione; czytane są
+   tylko listy/szczegóły zamówień.
+5. **Rate-limit w pamięci procesu** (`ArrayRateLimiter`) — przy wielu
+   workerach podmień implementację na dzieloną (ta sama sygnatura).
+6. **Brak trasy `GET /jobs` (lista)** — kontrakt jej nie definiuje;
+   dashboard/pytania idą przez `/health` + `GET /jobs/{id}`.
 
 ## Licencja
 

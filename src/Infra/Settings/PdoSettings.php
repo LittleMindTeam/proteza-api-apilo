@@ -6,6 +6,7 @@ namespace ProtezaApi\Infra\Settings;
 
 use ProtezaApi\Ports\Settings\ArraySettings;
 use ProtezaApi\Infra\Storage\PdoStorage;
+use ProtezaApi\Ports\Settings\LockableSettingsInterface;
 use ProtezaApi\Ports\Settings\SettingsInterface;
 
 /**
@@ -18,19 +19,31 @@ use ProtezaApi\Ports\Settings\SettingsInterface;
  *  - DEFAULTS = config/proteza.php (sekrety, endpointy — tylko odczyt),
  *  - OVERRIDE = tabela `proteza_settings` (klucz → JSON),
  *
- * czytanie: pamięć (wczytana przy starcie) → default; zapis: pamięć +
+ * czytanie: pamięć (odświeżana — patrz FRESH_TTL) → default; zapis: pamięć +
  * REPLACE INTO (stan widoczny od razu dla tego procesu i trwały dla
  * kolejnych). `delete()` kasuje wiersz — potem get() wraca do defaulta.
  *
- * Tabela jest mała (kilka kluczy stanu + wpisy jar/słowników), więc
- * eager-loading przy starcie jest tani i prosty: zero N+1 przy odczycie.
+ * **Odświeżanie (FRESH_TTL):** długie procesy (queue:work) nie mogą czytać
+ * snapshotu ze startu — webhook dopisuje `sms.inbox`, bramka zmienia
+ * `gate.*` w procesie FPM. Overlay jest więc cache'em z TTL: starszy niż
+ * FRESH_TTL odczyt przeładowuje tabelę (mała, kilka kluczy).
+ *
+ * **locked():** ekskluzywny MySQL GET_LOCK na połączeniu — pod lockiem
+ * wykonywany jest read-modify-write (ring buffer SMS), zawsze na świeżym
+ * odczycie (`refresh()`).
  */
-final class PdoSettings implements SettingsInterface
+final class PdoSettings implements LockableSettingsInterface
 {
+    /** Wiek overlaya, po którym get() przeładowuje tabelę z bazy (sek.). */
+    public const FRESH_TTL = 0.5;
+
     /** @var array<string, mixed> dekodowane wiersze (overlay nad defaultami) */
     private array $values = [];
 
     private readonly string $table;
+
+    /** microtime(true) ostatniego wczytania tabeli. */
+    private float $loadedAt;
 
     /** Defaulty z config/proteza.php — ścieżki z kropką jak w ArraySettings. */
     private readonly SettingsInterface $defaults;
@@ -46,12 +59,7 @@ final class PdoSettings implements SettingsInterface
         PdoStorage::assertIdentifier($table);
         $this->table = $table;
         $this->defaults = new ArraySettings($defaults);
-        foreach ($this->pdo->query('SELECT `k`, `v` FROM `' . $table . '`') as $row) {
-            $decoded = json_decode((string) $row['v'], true);
-            $this->values[(string) $row['k']] = json_last_error() === JSON_ERROR_NONE
-                ? $decoded
-                : (string) $row['v']; // stary surowy string — czytamy jak jest
-        }
+        $this->reload();
     }
 
     public static function schema(string $table = 'proteza_settings'): string
@@ -74,13 +82,33 @@ final class PdoSettings implements SettingsInterface
         $pdo->exec(self::schema($table));
     }
 
-    public function install(): void
+    /** Wymuszone przeładowanie overlaya z bazy (pod lockiem: zawsze świeże). */
+    public function refresh(): void
     {
-        $this->pdo->exec(self::schema($this->table));
+        $this->reload();
+    }
+
+    public function locked(string $lockKey, callable $fn, int $timeoutSeconds = 5): mixed
+    {
+        // Nazwa locka: max 64 znaki w MySQL — prefiks + klucz z kropkami.
+        $name = 'proteza:' . substr(str_replace('.', '_', $lockKey), 0, 55);
+        $stmt = $this->pdo->prepare('SELECT GET_LOCK(?, ?)');
+        $stmt->execute([$name, max(0, $timeoutSeconds)]);
+        if (1 !== (int) $stmt->fetchColumn()) {
+            throw new \RuntimeException('settings: nie zdobyto locka "' . $lockKey . '" (inny proces trzyma)');
+        }
+        try {
+            $this->reload(); // pod lockem zawsze czytamy aktualny stan
+            return $fn();
+        } finally {
+            $rel = $this->pdo->prepare('SELECT RELEASE_LOCK(?)');
+            $rel->execute([$name]);
+        }
     }
 
     public function get(string $key, mixed $default = null): mixed
     {
+        $this->freshen();
         if (array_key_exists($key, $this->values)) {
             return $this->values[$key];
         }
@@ -89,11 +117,19 @@ final class PdoSettings implements SettingsInterface
 
     public function set(string $key, mixed $value): void
     {
-        $this->values[$key] = $value;
+        // JSON_INVALID_UTF8_SUBSTITUTE: zły UTF-8 (np. SMS w złym kodowaniu)
+        // zostaje podmieniony na U+FFFD zamiast zwrócić false i — po staremu —
+        // zapisać '' w miejsce całej wartości (kasowanie klucza przy odczycie).
+        $json = json_encode($value, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+        if (false === $json) {
+            throw new \RuntimeException('settings: nieprawidłowa wartość JSON dla klucza ' . $key);
+        }
         $stmt = $this->pdo->prepare(
             'REPLACE INTO `' . $this->table . '` (`k`, `v`) VALUES (?, ?)'
         );
-        $stmt->execute([$key, json_encode($value, JSON_UNESCAPED_UNICODE)]);
+        $stmt->execute([$key, $json]);
+        $this->values[$key] = $value;
+        $this->loadedAt = microtime(true); // świeży zapis = świeży odczyt
     }
 
     public function has(string $key): bool
@@ -107,5 +143,27 @@ final class PdoSettings implements SettingsInterface
         unset($this->values[$key]);
         $stmt = $this->pdo->prepare('DELETE FROM `' . $this->table . '` WHERE `k` = ?');
         $stmt->execute([$key]);
+        $this->loadedAt = microtime(true);
+    }
+
+    /** Overlay starszy niż FRESH_TTL → przeładowanie z bazy. */
+    private function freshen(): void
+    {
+        if ((microtime(true) - $this->loadedAt) >= self::FRESH_TTL) {
+            $this->reload();
+        }
+    }
+
+    private function reload(): void
+    {
+        $values = [];
+        foreach ($this->pdo->query('SELECT `k`, `v` FROM `' . $this->table . '`') as $row) {
+            $decoded = json_decode((string) $row['v'], true);
+            $values[(string) $row['k']] = json_last_error() === JSON_ERROR_NONE
+                ? $decoded
+                : (string) $row['v']; // stary surowy string — czytamy jak jest
+        }
+        $this->values = $values;
+        $this->loadedAt = microtime(true);
     }
 }

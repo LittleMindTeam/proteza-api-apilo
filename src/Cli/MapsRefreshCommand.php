@@ -28,6 +28,13 @@ final class MapsRefreshCommand extends BootedCommand
         $only = (string) ($input->getArgument('name') ?? '');
         $names = '' === $only ? array_keys((array) $ctx->maps) : [$only];
 
+        // Pusty kontekst (brak map w bootcie) = porażka, nie SUCCESS —
+        // inaczej cron/operator widziałby „OK" bez jednego wyjścia.
+        if ([] === $names) {
+            $output->writeln('<error>brak słowników w kontekście — sprawdź konfigurację (features/maps)</error>');
+            return self::FAILURE;
+        }
+
         $failed = 0;
         foreach ($names as $name) {
             $map = is_array($ctx->maps) ? ($ctx->maps[$name] ?? null) : null;

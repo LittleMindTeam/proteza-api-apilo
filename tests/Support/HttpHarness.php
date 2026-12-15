@@ -96,7 +96,8 @@ final class HttpHarness
     }
 
     /**
-     * @param array{headers?: array<string,string>, json?: array, body?: string, ip?: string} $opts
+     * @param array{headers?: array<string,string>, json?: array, body?: string,
+     *               contentType?: string, ip?: string} $opts
      * @return array{0:int, 1:array|null, 2:\Psr\Http\Message\ResponseInterface}
      */
     public function request(string $method, string $uri, array $opts = []): array
@@ -117,7 +118,7 @@ final class HttpHarness
                 ->withBody($streamFactory->createStream((string) json_encode($opts['json'])));
         } elseif (isset($opts['body'])) {
             $request = $request
-                ->withHeader('Content-Type', 'application/json')
+                ->withHeader('Content-Type', (string) ($opts['contentType'] ?? 'application/json'))
                 ->withBody($streamFactory->createStream((string) $opts['body']));
         }
 
