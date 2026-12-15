@@ -4,8 +4,13 @@ declare(strict_types=1);
 
 namespace ProtezaApi\Http;
 
+use ProtezaApi\Apilo\ApiloRest;
+use ProtezaApi\Apilo\MapCache;
+use ProtezaApi\Apilo\MapResolver;
+use ProtezaApi\Apilo\OrderStatusOp;
 use ProtezaApi\Core\Envelope;
 use ProtezaApi\Gate\SessionGate;
+use ProtezaApi\Queue\JobRepository;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use Psr\Log\LoggerInterface;
@@ -24,6 +29,9 @@ use Slim\Psr7\Response;
  *   POST /session/2fa               main Bearer, bramka przed rate-limitem
  *   POST /session/unblock           main Bearer, wymaga {confirm:"unblock"}
  *   GET  /jobs/{id}                 main Bearer
+ *   GET  /orders/statuses|…         main Bearer, słowniki (MapCache)
+ *   GET  /orders, /orders/{id}      main Bearer, proxy odczytów REST
+ *   POST /orders/{id}/status        main Bearer, dispatch_op (kolejka)
  *   POST /internal/jobs/{id}/run    internal secret (loopback spawnera)
  *   POST /internal/session/probe    internal secret (keepalive)
  *
@@ -54,6 +62,18 @@ final class App
         $app->post('/session/2fa', self::twoFactor($ctx));
         $app->post('/session/unblock', self::unblock($ctx));
         $app->get('/jobs/{id}', self::jobView($ctx));
+
+        // Warstwa REST (faza 5b): słowniki PRZED /orders/{id} (trasy
+        // statyczne mają pierwszeństwo, ale trzymamy kolejność wzorca
+        // z wtyczki — czytelność i bezpieczeństwo na wypadek zmiany routera).
+        $app->get('/orders/statuses', self::mapRoute($ctx, 'statuses', 'statuses'));
+        $app->get('/orders/payment-types', self::mapRoute($ctx, 'payment', 'paymentTypes'));
+        $app->get('/orders/tags', self::mapRoute($ctx, 'tags', 'tags'));
+        $app->get('/orders/documents/map', self::mapRoute($ctx, 'docTypes', 'docTypes'));
+        $app->get('/orders', self::ordersList($ctx));
+        $app->get('/orders/{id}', self::orderFetch($ctx));
+        $app->post('/orders/{id}/status', self::orderStatus($ctx));
+
         $app->post('/internal/jobs/{id}/run', self::internalRun($ctx));
         $app->post('/internal/session/probe', self::internalProbe($ctx));
     }
@@ -288,6 +308,342 @@ final class App
                 'handshake' => $handshake,
             ]));
         };
+    }
+
+    /* ================================================================== *
+     * Warstwa REST (faza 5b): słowniki + proxy odczytów + order.status
+     * ================================================================== */
+
+    /**
+     * GET /orders/statuses|payment-types|tags|documents/map — proxy słowników.
+     *
+     * Łańcuch MapCache (cache → świeże → długa kopia → błąd, backoff 60 s),
+     * kontrakt 1:1 z API.md §3.1.
+     *
+     * @param string $spec        klucz w $ctx->maps (statuses|payment|tags|docTypes).
+     * @param string $responseKey klucz zbioru w odpowiedzi (statuses|paymentTypes|…).
+     */
+    private static function mapRoute(Ctx $ctx, string $spec, string $responseKey): callable
+    {
+        return function (ServerRequestInterface $request, ResponseInterface $response) use ($ctx, $spec, $responseKey): ResponseInterface {
+            $map = is_array($ctx->maps) ? ($ctx->maps[$spec] ?? null) : null;
+            if (!$map instanceof MapCache) {
+                throw HttpError::of('apilo_rest_unavailable', 'Brak połączenia z Apilo.', 503);
+            }
+            $refresh = '1' === (string) ($request->getQueryParams()['refresh'] ?? '');
+            $cat = $map->get($refresh);
+            if (!$cat['ok']) {
+                throw HttpError::of((string) $cat['code'], (string) $cat['message'], (int) $cat['http']);
+            }
+
+            $body = Envelope::success([
+                'count'    => count($cat['items']),
+                'cachedAt' => gmdate('c', (int) $cat['at']),
+                'fresh'    => (bool) $cat['fresh'],
+                'stale'    => (bool) $cat['stale'],
+                $responseKey => $cat['items'],
+            ]);
+            // Słownik prawie niezmienny — krótki cache oszczędza strzałów
+            // do nas; przy ?refresh=1 nie cache'ujemy odpowiedzi (inaczej
+            // sens wymuszania znika).
+            return self::json($response, 200, $body, [
+                'Cache-Control' => $refresh ? 'private, max-age=0, must-revalidate' : 'private, max-age=60',
+            ]);
+        };
+    }
+
+    /** GET /orders — lista zamówień z Apilo (proxy odczytowe, API §3.1). */
+    private static function ordersList(Ctx $ctx): callable
+    {
+        return function (ServerRequestInterface $request, ResponseInterface $response) use ($ctx): ResponseInterface {
+            $query = [];
+
+            $idExternal = trim((string) ($request->getQueryParams()['idExternal'] ?? ''));
+            if ('' !== $idExternal) {
+                if (strlen($idExternal) > 64 || !preg_match('/^[a-zA-Z0-9_\-.]+$/', $idExternal)) {
+                    throw HttpError::of('invalid_id_external', 'idExternal: 1–64 znaki ze zbioru [a-zA-Z0-9_-.].', 422);
+                }
+                $query['idExternal'] = $idExternal;
+            }
+
+            $rawLimit = $request->getQueryParams()['limit'] ?? null;
+            if (null !== $rawLimit && '' !== (string) $rawLimit) {
+                if (!preg_match('/^\d+$/', (string) $rawLimit) || (int) $rawLimit < 1 || (int) $rawLimit > 100) {
+                    throw HttpError::of('invalid_limit', 'Parametr "limit": liczba 1–100.', 422);
+                }
+                $query['limit'] = (int) $rawLimit;
+            } else {
+                $query['limit'] = 20;
+            }
+
+            $rawOffset = $request->getQueryParams()['offset'] ?? null;
+            if (null !== $rawOffset && '' !== (string) $rawOffset) {
+                if (!preg_match('/^\d+$/', (string) $rawOffset) || (int) $rawOffset > 100000) {
+                    throw HttpError::of('invalid_offset', 'Parametr "offset": liczba 0–100000.', 422);
+                }
+                $query['offset'] = (int) $rawOffset;
+            }
+
+            $rest = self::rest($ctx);
+            $res = $rest->request('GET', '/rest/api/orders/?' . http_build_query($query));
+            if (!$res['success'] || !is_array($res['data'])) {
+                self::rethrowOrderFetch($res);
+            }
+
+            $data = $res['data'];
+            $orders = isset($data['orders']) && is_array($data['orders'])
+                ? array_values($data['orders'])
+                : [];
+
+            return self::json($response, 200, Envelope::success([
+                'orders'     => $orders,
+                'totalCount' => (int) ($data['totalCount'] ?? count($orders)),
+                'count'      => count($orders),
+            ]));
+        };
+    }
+
+    /** GET /orders/{id} — proxy odczytu zamówienia (API §3.1). */
+    private static function orderFetch(Ctx $ctx): callable
+    {
+        return function (ServerRequestInterface $request, ResponseInterface $response, array $args) use ($ctx): ResponseInterface {
+            $orderId = trim((string) ($args['id'] ?? ''));
+            if (!self::validOrderId($orderId)) {
+                throw HttpError::of('invalid_order_id', 'Id zamówienia: 1-32 znaki ze zbioru [A-Za-z0-9._-].', 422);
+            }
+
+            $rest = self::rest($ctx);
+            $res = $rest->request('GET', '/rest/api/orders/' . rawurlencode($orderId) . '/');
+            if (!$res['success']) {
+                self::rethrowOrderFetch($res);
+            }
+
+            return self::json($response, 200, Envelope::success(['order' => $res['data']]));
+        };
+    }
+
+    /**
+     * POST /orders/{id}/status — zmiana statusu (kolejka, API §3.3).
+     *
+     * Kolejność jak we wtyczce: walidacja id → walidacja pola → resolve
+     * w słowniku (bez mapy żądania nie da się zwalidować → 502/503 bez
+     * joba) → powtórka Idempotency-Key wygrywa z odrzuceniem resolve →
+     * dispatch_op (async / ?wait=1 / ?dry_run=1).
+     */
+    private static function orderStatus(Ctx $ctx): callable
+    {
+        return function (ServerRequestInterface $request, ResponseInterface $response, array $args) use ($ctx): ResponseInterface {
+            // Id PRZED resztą: tania walidacja, zanim ktokolwiek obejrzy słownik.
+            $orderId = trim((string) ($args['id'] ?? ''));
+            if (!self::validOrderId($orderId)) {
+                throw HttpError::of('invalid_order_id', 'Id zamówienia: 1-32 znaki ze zbioru [A-Za-z0-9._-].', 422);
+            }
+
+            $body = (array) $request->getParsedBody();
+            $raw = $body['status'] ?? null;
+            if (!is_string($raw) && !is_int($raw)) {
+                throw HttpError::of(
+                    'invalid_status',
+                    'Pole "status" musi być id (liczbą), key (np. "STATUS_9") albo nazwą statusu (np. "W realizacji"). Lista: GET /orders/statuses.',
+                    422
+                );
+            }
+            if (is_string($raw) && strlen($raw) > 256) {
+                $raw = mb_substr($raw, 0, 256);
+            }
+
+            $query = $request->getQueryParams();
+            $dry = '1' === (string) ($query['dry_run'] ?? '') || !empty($body['dryRun']);
+            $wait = $dry || '1' === (string) ($query['wait'] ?? '');
+            $idem = trim((string) $request->getHeaderLine('Idempotency-Key'));
+            if (strlen($idem) > OpDispatcher::MAX_IDEMPOTENCY_LENGTH) {
+                throw HttpError::of(
+                    'invalid_idempotency_key',
+                    'Idempotency-Key może mieć najwyżej ' . OpDispatcher::MAX_IDEMPOTENCY_LENGTH . ' znaków.',
+                    422
+                );
+            }
+
+            // Resolve w słowniku (bez mapy = brak możliwości walidacji).
+            $resolved = self::resolveStatus($ctx, $raw);
+            if (empty($resolved['ok'])) {
+                // Powtórka Idempotency-Key PRZED uznaniem błędu: nieświeży
+                // cache nie może zepsuć powtórki (scope nie zależy od payloadu).
+                $replay = self::idempotentReplay($ctx, $orderId, $idem, $dry, $wait);
+                if (null !== $replay) {
+                    return self::json($response, $replay['status'], $replay['body']);
+                }
+                $extra = !empty($resolved['candidates']) ? ['candidates' => $resolved['candidates']] : [];
+                throw HttpError::of(
+                    (string) $resolved['code'],
+                    (string) $resolved['message'],
+                    (int) $resolved['http'],
+                    $extra
+                );
+            }
+
+            $dispatcher = new OpDispatcher($ctx->jobs, $ctx->runner);
+            $out = $dispatcher->dispatch(
+                OrderStatusOp::OP,
+                $orderId,
+                ['status' => (int) $resolved['status']['id']],
+                $idem,
+                $dry,
+                $wait
+            );
+            return self::json($response, $out['status'], $out['body']);
+        };
+    }
+
+    /**
+     * Rozpoznanie statusu przez MapResolver + MapCache (wynik resolve,
+     * NIGDY wyjątek — wołający mapuje kod/http na envelope).
+     *
+     * @return array{ok:bool, status:?array, code:string, http:int, message:string, candidates?:array}
+     */
+    private static function resolveStatus(Ctx $ctx, mixed $raw): array
+    {
+        $map = is_array($ctx->maps) ? ($ctx->maps['statuses'] ?? null) : null;
+        if (!$map instanceof MapCache) {
+            return [
+                'ok'      => false,
+                'status'  => null,
+                'code'    => 'apilo_rest_unavailable',
+                'http'    => 503,
+                'message' => 'Brak połączenia z Apilo: brak słownika statusów.',
+            ];
+        }
+
+        $messages = self::statusMessages();
+        $cat = $map->get(false);
+        if (!$cat['ok']) {
+            return [
+                'ok'      => false,
+                'status'  => null,
+                'code'    => (string) $cat['code'],
+                'http'    => (int) $cat['http'],
+                'message' => (string) $cat['message'],
+            ];
+        }
+
+        $resolve = static fn (array $items, bool $fresh, ?callable $retry): array => MapResolver::resolve([
+            'input'    => $raw,
+            'items'    => $items,
+            'field'    => 'status',
+            'kind'     => 'status',
+            'fresh'    => $fresh,
+            'retry'    => $retry,
+            'messages' => $messages,
+        ]);
+
+        // Nieznane id przy nieświeżym cache = jedno ponowne pobranie
+        // (bez obejścia backoffu — padający upstream i tak da błąd mapy).
+        return $resolve($cat['items'], (bool) $cat['fresh'], static function ($in) use ($map): array {
+            $again = $map->get(true);
+            if (!$again['ok']) {
+                return [
+                    'ok'      => false,
+                    'status'  => null,
+                    'code'    => (string) $again['code'],
+                    'http'    => (int) $again['http'],
+                    'message' => (string) $again['message'],
+                ];
+            }
+            return MapResolver::resolve([
+                'input'    => $in,
+                'items'    => $again['items'],
+                'field'    => 'status',
+                'kind'     => 'status',
+                'fresh'    => (bool) $again['fresh'],
+                'messages' => self::statusMessages(),
+            ]);
+        });
+    }
+
+    /** @return array{invalid:string, unknown:string, ambiguous:string} */
+    private static function statusMessages(): array
+    {
+        return [
+            'invalid'   => 'Pole "status" musi być id (liczbą), key (np. "STATUS_9") albo nazwą statusu (np. "W realizacji"). Lista: GET /orders/statuses.',
+            'unknown'   => 'Nie rozpoznano statusu "{shown}". Lista statusów: GET /orders/statuses.',
+            'ambiguous' => 'Status "{shown}" pasuje do {count} pozycji — podaj dokładniej (id albo key). Lista: GET /orders/statuses.',
+        ];
+    }
+
+    /**
+     * Powtórka z `Idempotency-Key`, gdy resolve odrzucił żądanie.
+     *
+     * scope zależy tylko od operacji, zamówienia i klucza (NIE od payloadu),
+     * więc istniejący job odszukamy przed słownikiem — padający upstream
+     * nie psuje powtórki.
+     *
+     * @return array{status:int, body:array}|null null = brak powtórki.
+     */
+    private static function idempotentReplay(Ctx $ctx, string $orderId, string $idem, bool $dry, bool $wait): ?array
+    {
+        if ('' === $idem || $dry) {
+            return null; // podgląd nie ma klucza (scopeKey zwraca '')
+        }
+        $stored = JobRepository::scopeKey(OrderStatusOp::OP, $orderId, [], $idem);
+        if ('' === $stored) {
+            return null;
+        }
+        $existing = $ctx->jobs->findByStoredKey($stored);
+        if (null === $existing) {
+            return null;
+        }
+
+        // Ten sam bieg co dispatch: 202 bez ?wait, stan joba z ?wait=1
+        // (done/failed zwraca się bez ponownego wykonania — JobRunner).
+        $state = $wait
+            ? $ctx->runner->dispatch($existing, true)
+            : $existing;
+        return $wait
+            ? ['status' => 200, 'body' => Envelope::success(JobView::of($state) ?? [])]
+            : ['status' => 202, 'body' => Envelope::accepted((string) $existing['id'], (JobView::of($state) ?? []) + ['dedup' => true])];
+    }
+
+    /** Instancja ApiloRest albo 503, gdy warstwa REST niepodpięta. */
+    private static function rest(Ctx $ctx): ApiloRest
+    {
+        if (!$ctx->rest instanceof ApiloRest) {
+            throw HttpError::of('apilo_rest_unavailable', 'Brak połączenia z Apilo.', 503);
+        }
+        return $ctx->rest;
+    }
+
+    /**
+     * Mapowanie błędu odczytu zamówienia na kontrakt (API §3.1):
+     * 503 brak połączenia / 404 brak / 401 auth upstreama / 502 inne.
+     * Zawsze rzuca — sygnatura dla czytelności wołań.
+     */
+    private static function rethrowOrderFetch(array $res): never
+    {
+        $code = (int) $res['code'];
+        $msg = (string) $res['message'];
+        if (0 === $code || false !== strpos($msg, 'apilo_rest_')) {
+            throw HttpError::of('apilo_rest_unavailable', 'Brak połączenia z Apilo.', 503);
+        }
+        if ('http_404' === $msg) {
+            throw HttpError::of('order_not_found', 'Nie znaleziono zamówienia w Apilo.', 404);
+        }
+        if (in_array($code, [401, 403], true)) {
+            throw HttpError::of('order_fetch_unauthorized', 'Apilo odrzuciło autoryzację (HTTP ' . $code . ').', 401);
+        }
+        throw HttpError::of('order_fetch_failed', 'Apilo zwróciło HTTP ' . $code . '.', 502);
+    }
+
+    /**
+     * L9: format id zamówienia dopuszczalny w URL-ach Apilo.
+     *
+     * 1-32 znaki ze zbioru [A-Za-z0-9._-]; kropki dopuszczalne (format
+     * Apilo), ale NIE same kropki — `rawurlencode()` nie koduje kropki,
+     * więc `..` zmodyfikowałoby ścieżkę upstream.
+     */
+    private static function validOrderId(string $id): bool
+    {
+        return 1 === preg_match('/^[A-Za-z0-9._-]{1,32}$/', $id)
+            && 1 !== preg_match('/^\.+$/', $id);
     }
 
     /* ================================================================== *

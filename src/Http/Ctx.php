@@ -28,6 +28,13 @@ use Psr\Log\LoggerInterface;
  *
  * $spawn: nieblokujące uruchomienie joba (loopback do
  * /internal/jobs/{id}/run) — false/brak = dispatch schodzi inline.
+ *
+ * Warstwa REST (faza 5b):
+ *  - $rest: ApiloRest — proxy odczytów `/orders*`; null (niepodpięte)
+ *    → trasy REST zwracają 503 apilo_rest_unavailable.
+ *  - $maps: array<string, MapCache> — słowniki pod trasy
+ *    /orders/statuses|payment-types|tags|documents/map;
+ *    klucze: statuses, payment, tags, docTypes.
  */
 final class Ctx
 {
@@ -51,6 +58,8 @@ final class Ctx
         public $twoFactor = null,
         public $probe = null,
         public $spawn = null,
+        public $rest = null,
+        public $maps = null,
     ) {
     }
 }
