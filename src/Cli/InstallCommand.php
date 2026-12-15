@@ -27,21 +27,30 @@ final class InstallCommand extends BootedCommand
             return self::FAILURE;
         }
 
-        $pdo = new \PDO(
-            $dsn,
-            (string) ($config['storage']['user'] ?? ''),
-            (string) ($config['storage']['pass'] ?? ''),
-            [\PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION]
-        );
+        try {
+            $pdo = new \PDO(
+                $dsn,
+                (string) ($config['storage']['user'] ?? ''),
+                (string) ($config['storage']['pass'] ?? ''),
+                [\PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION]
+            );
 
-        $jobsTable = (string) ($config['storage']['jobs_table'] ?? 'proteza_jobs');
-        $settingsTable = (string) ($config['storage']['settings_table'] ?? 'proteza_settings');
+            $jobsTable = (string) ($config['storage']['jobs_table'] ?? 'proteza_jobs');
+            $settingsTable = (string) ($config['storage']['settings_table'] ?? 'proteza_settings');
 
-        (new PdoStorage($pdo, $jobsTable))->install();
-        $output->writeln("<info>tabela zadań:</info> `$jobsTable`");
+            (new PdoStorage($pdo, $jobsTable))->install();
+            $output->writeln("<info>tabela zadań:</info> `$jobsTable`");
 
-        PdoSettings::installTo($pdo, $settingsTable);
-        $output->writeln("<info>tabela ustawień:</info> `$settingsTable`");
+            PdoSettings::installTo($pdo, $settingsTable);
+            $output->writeln("<info>tabela ustawień:</info> `$settingsTable`");
+        } catch (\PDOException $e) {
+            // Surowy SQLSTATE nic nie mówi devowi — dajemy diagnozę.
+            $output->writeln('<error>Nie udało się połączyć z bazą: ' . $e->getMessage() . '</error>');
+            $output->writeln('<comment>Sprawdź storage.dsn / storage.user / storage.pass w config/proteza.php'
+                . ' (albo env PROTEZA_DB_DSN / PROTEZA_DB_USER / PROTEZA_DB_PASS)'
+                . ' i czy serwis MySQL działa. Domyślny przykład: mysql:host=127.0.0.1;dbname=proteza, user proteza.</comment>');
+            return self::FAILURE;
+        }
 
         $output->writeln('<comment>Gotowe (idempotentne — ponowne uruchomienie nic nie psuje).</comment>');
         return self::SUCCESS;

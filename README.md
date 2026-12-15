@@ -12,8 +12,8 @@ zależności między projektami). Logika przenoszona 1:1, wołania WordPressa
 wycięte na porty (`Ports/`).
 
 > **Status: kompletny MVP** — wszystkie fazy zbudowane i przetestowane
-> (283 testów / 1062 asercji zielone, w tym integracja MySQL). Znane luki
-> opisuje sekcja „Znane luki”.
+> (297 testów / 1029 asercji zielone, z integracją MySQL 297 / 1096).
+> Znane luki opisuje sekcja „Znane luki”.
 
 ## Co jest w środku
 
@@ -59,11 +59,21 @@ php -S 127.0.0.1:8080 -t public                   # albo: composer serve
 php bin/proteza queue:work                        # worker kolejki (drugi terminal)
 ```
 
+Baza: example config domyślnie celuje w
+`mysql:host=127.0.0.1;dbname=proteza` (user `proteza`) — zmień
+`storage.dsn` albo ustaw env `PROTEZA_DB_DSN` / `PROTEZA_DB_USER` /
+`PROTEZA_DB_PASS`. Bez działającego MySQL-a `install` kończy się
+czytelnym błędem z podpowiedzią.
+
 Sekrety (generuj, nie kopiuj z przykładu):
 
 ```bash
-php -r 'echo "apa_".bin2hex(random_bytes(24), "\n", "api_".bin2hex(random_bytes(24), "\n");'
+php -r 'echo "apa_".bin2hex(random_bytes(24))."\n"."api_".bin2hex(random_bytes(24))."\n";'
 ```
+
+Bez skonfigurowanych kredensów Apilo (`apilo.access_token`) mutacje i
+słowniki zwracają `503 apilo_rest_unavailable` — to oczekiwane: bez
+słownika statusów trasa nie rozpoznaje nazwy i nie tworzy joba.
 
 Testy: `composer test` (bez MySQL) albo
 `PROTEZA_TEST_DSN='mysql:host=…;dbname=…' composer test` (z integracją).
@@ -73,6 +83,7 @@ Testy: `composer test` (bez MySQL) albo
 ```bash
 cp .env.example .env   # uzupełnij sekrety (patrz komentarze w pliku)
 docker compose up -d --build
+docker compose exec -T web php bin/proteza install   # DDL — bez tego /health=500 i worker w restart loopie
 ```
 
 `docker-compose` stawia: **mysql** (dane na wolumenie), **web**
