@@ -1,0 +1,43 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+/**
+ * Proteza API dla Apilo — CLI serwisu.
+ *
+ *   php bin/proteza install          DDL tabel (kolejka + ustawienia)
+ *   php bin/proteza health           stan: sesja, bramka, kolejka, mapy, SMS
+ *   php bin/proteza queue:work       pętla workera (sweep + sen)
+ *   php bin/proteza queue:run <id>   wykonaj jedno zadanie
+ *   php bin/proteza queue:recent     ostatnie joby
+ *   php bin/proteza maps:refresh     wymuś odświeżenie słowników Apilo
+ *
+ * Konfiguracja: env PROTEZA_CONFIG albo config/proteza.php
+ * (wzór: config/proteza.example.php).
+ */
+
+use ProtezaApi\Cli\HealthCommand;
+use ProtezaApi\Cli\InstallCommand;
+use ProtezaApi\Cli\MapsRefreshCommand;
+use ProtezaApi\Cli\QueueRecentCommand;
+use ProtezaApi\Cli\QueueRunCommand;
+use ProtezaApi\Cli\QueueWorkCommand;
+use Symfony\Component\Console\Application;
+
+$autoload = dirname(__DIR__) . '/vendor/autoload.php';
+if (!is_file($autoload)) {
+    fwrite(STDERR, "Brak vendor/autoload.php — uruchom: composer install\n");
+    exit(1);
+}
+require $autoload;
+
+$app = new Application('proteza', '1.0.0');
+$app->add(new InstallCommand());
+$app->add(new HealthCommand());
+$app->add(new QueueWorkCommand());
+$app->add(new QueueRunCommand());
+$app->add(new QueueRecentCommand());
+$app->add(new MapsRefreshCommand());
+$app->setDefaultCommand('health', false);
+$app->run();

@@ -35,6 +35,11 @@ use Psr\Log\LoggerInterface;
  *  - $maps: array<string, MapCache> — słowniki pod trasy
  *    /orders/statuses|payment-types|tags|documents/map;
  *    klucze: statuses, payment, tags, docTypes.
+ *
+ * Warstwa SMS (faza 6):
+ *  - $sms: SmsSourceInterface — skrzynka webhooka (trasa
+ *    POST /webhook/sms dopisuje, most 2FA czyta przez since());
+ *    null (niepodpięte) → webhook zwraca 503 sms_bridge_unavailable.
  */
 final class Ctx
 {
@@ -60,6 +65,7 @@ final class Ctx
         public $spawn = null,
         public $rest = null,
         public $maps = null,
+        public $sms = null,
     ) {
     }
 }

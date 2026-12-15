@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Proteza API — panel</title>
+<style>
+  :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+  body { max-width: 46rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; }
+  h1 { font-size: 1.3rem; }
+  label { display: block; margin: .8rem 0 .25rem; font-size: .9rem; opacity: .8; }
+  input { width: 100%; padding: .5rem; box-sizing: border-box; font: inherit; }
+  button { margin-top: .8rem; margin-right: .5rem; padding: .5rem 1rem; font: inherit; cursor: pointer; }
+  pre { background: rgba(127,127,127,.12); padding: .8rem; overflow-x: auto; border-radius: .4rem; min-height: 3rem; }
+  .ok { color: #17803d; } .err { color: #c0392b; } .muted { opacity: .7; font-size: .85rem; }
+</style>
+</head>
+<body>
+<h1>Proteza API dla Apilo — panel diagnostyczny</h1>
+<p class="muted">Wklej sekret (<code>apa_…</code>) — zostaje tylko w tej karcie (localStorage), nic nie wychodzi na zewnątrz.</p>
+
+<label for="base">Adres serwisu</label>
+<input id="base" placeholder="np. http://127.0.0.1:8080">
+
+<label for="token">Sekret (Bearer)</label>
+<input id="token" type="password" placeholder="apa_…">
+
+<div>
+  <button id="btn-health">/health</button>
+  <button id="btn-status">/session/status</button>
+  <button id="btn-statuses">/orders/statuses</button>
+</div>
+
+<label for="jobid">Job id</label>
+<input id="jobid" placeholder="np. apa_… / uuid">
+<div><button id="btn-job">GET /jobs/{id}</button></div>
+
+<pre id="out">gotowe.</pre>
+
+<script>
+(function () {
+  var out = document.getElementById('out');
+  var base = document.getElementById('base');
+  var token = document.getElementById('token');
+  base.value = localStorage.getItem('proteza.base') || location.origin;
+  token.value = localStorage.getItem('proteza.token') || '';
+
+  function save() {
+    localStorage.setItem('proteza.base', base.value);
+    localStorage.setItem('proteza.token', token.value);
+  }
+
+  async function call(method, path) {
+    save();
+    out.className = '';
+    out.textContent = '… ' + method + ' ' + path;
+    try {
+      var res = await fetch(base.value.replace(/\/$/, '') + path, {
+        method: method,
+        headers: { 'Authorization': 'Bearer ' + token.value, 'Accept': 'application/json' }
+      });
+      var text = await res.text();
+      try { text = JSON.stringify(JSON.parse(text), null, 2); } catch (e) {}
+      out.className = res.ok ? 'ok' : 'err';
+      out.textContent = res.status + ' ' + res.statusText + '\n\n' + text;
+    } catch (e) {
+      out.className = 'err';
+      out.textContent = 'błąd sieci: ' + e.message;
+    }
+  }
+
+  document.getElementById('btn-health').onclick = function () { call('GET', '/health'); };
+  document.getElementById('btn-status').onclick = function () { call('GET', '/session/status'); };
+  document.getElementById('btn-statuses').onclick = function () { call('GET', '/orders/statuses'); };
+  document.getElementById('btn-job').onclick = function () {
+    var id = document.getElementById('jobid').value.trim();
+    if (!id) { out.className = 'err'; out.textContent = 'podaj id joba'; return; }
+    call('GET', '/jobs/' + encodeURIComponent(id));
+  };
+})();
+</script>
+</body>
+</html>

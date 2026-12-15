@@ -40,6 +40,13 @@ final class AuthMiddleware implements MiddlewareInterface
             return $handler->handle($request);
         }
 
+        // Webhook SMS — sekret dostawcy (X-Webhook-Secret) sprawdza sam
+        // handler: dostawca nie zna naszego Bearer-a i nie musi go znać.
+        // Ścieżka poza /internal/*, więc tu tylko przepuszczamy dalej.
+        if ('/webhook/sms' === $path) {
+            return $handler->handle($request->withAttribute('auth_scope', 'webhook'));
+        }
+
         $isInternal = str_starts_with($path, '/internal');
         $expected = $isInternal ? $this->ctx->internalSecret : $this->ctx->secret;
         $label = $isInternal ? 'internal' : 'main';

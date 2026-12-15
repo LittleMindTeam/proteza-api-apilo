@@ -12,6 +12,20 @@ return [
         'port' => 8080,
     ],
 
+    'app' => [
+        'env'      => getenv('PROTEZA_ENV') ?: 'prod',   // prod | dev (w /health)
+        // Adres serwisu dla NIEBLOKUJĄCEGO loopbacka spawnera jobów
+        // (POST {base_url}/internal/jobs/{id}/run). Puste = dispatch inline.
+        'base_url' => getenv('PROTEZA_BASE_URL') ?: '',
+    ],
+
+    'mail' => [
+        // Nadawca alertów SessionGate (NativeMailer = mail()).
+        'from'  => getenv('PROTEZA_MAIL_FROM') ?: 'proteza@localhost',
+        // Odbiorca alertów o blokadzie logowania; pusty = maile wyłączone.
+        'admin' => getenv('PROTEZA_MAIL_ADMIN') ?: '',
+    ],
+
     // Auth REST: Authorization: Bearer <secret>
     'auth' => [
         'secret' => getenv('PROTEZA_SECRET') ?: '',   // 'apa_' + 48 hex
@@ -22,6 +36,10 @@ return [
         'dsn'  => getenv('PROTEZA_DB_DSN') ?: 'mysql:host=127.0.0.1;dbname=proteza',
         'user' => getenv('PROTEZA_DB_USER') ?: 'proteza',
         'pass' => getenv('PROTEZA_DB_PASS') ?: '',
+        // Nazwy tabel (walidowane przez PdoStorage/PdoSettings).
+        'jobs_table'     => 'proteza_jobs',
+        'settings_table' => 'proteza_settings',
+        // Brak storage.dsn = tryb ArrayStorage/PdoSettings-off (dev/testy).
     ],
 
     'apilo' => [
@@ -45,6 +63,7 @@ return [
         'code_pattern' => '/kod\s+weryfikacyjny\s+to\s*(\d{6})\b/iu',
         'max_age_seconds' => 300,
         'wait_seconds' => 25,
+        'inbox_max'    => 100,     // pojemność skrzynki webhooka (ring buffer)
     ],
 
     // Rate-limity [limit, okno_s] per REMOTE_ADDR (API §5)

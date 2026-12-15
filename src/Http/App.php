@@ -76,6 +76,10 @@ final class App
 
         $app->post('/internal/jobs/{id}/run', self::internalRun($ctx));
         $app->post('/internal/session/probe', self::internalProbe($ctx));
+
+        // Webhook SMS (faza 6): sekret dostawcy w handlerze (X-Webhook-Secret),
+        // nie Bearer — dostawca SMS nie zna sekretu wewnętrznego serwisu.
+        $app->post('/webhook/sms', self::inboundSms($ctx));
     }
 
     /* ================================================================== *
@@ -306,6 +310,72 @@ final class App
                 'result'    => $live,
                 'state'     => (string) ($probe['state'] ?? 'unknown'),
                 'handshake' => $handshake,
+            ]));
+        };
+    }
+
+    /**
+     * POST /webhook/sms — wejście SMS do skrzynki mostu 2FA (faza 6).
+     *
+     * Auth: `X-Webhook-Secret: <sms.webhook_secret>` ALBO
+     * `Authorization: Bearer <internal secret>` (klient, który umie
+     * wysłać nagłówek Authorization). Pusty sekret w konfiguracji =
+     * webhook wyłączony (401 — nie ujawniamy stanu konfiguracji).
+     *
+     * Body (JSON): {from, text, receivedAt?} — receivedAt unix ts
+     * (domyślnie zegar serwisu). Odpowiedź 202: SMS w skrzynce.
+     */
+    private static function inboundSms(Ctx $ctx): callable
+    {
+        return function (ServerRequestInterface $request, ResponseInterface $response) use ($ctx): ResponseInterface {
+            // 1) Sekret webhooka (albo sekret wewnętrzny w Bearerze).
+            $expected = (string) $ctx->settings->get('sms.webhook_secret', '');
+            $provided = (string) $request->getHeaderLine('X-Webhook-Secret');
+            $ok = '' !== $expected && hash_equals($expected, $provided);
+            if (!$ok && '' !== $ctx->internalSecret) {
+                $bearer = '';
+                if (preg_match('/^Bearer\s+(\S+)$/i', (string) $request->getHeaderLine('Authorization'), $m)) {
+                    $bearer = (string) $m[1];
+                }
+                $ok = '' !== $bearer && hash_equals($ctx->internalSecret, $bearer);
+            }
+            if (!$ok) {
+                $ctx->logger->warning('webhook sms: odrzucony sekret');
+                throw HttpError::of('invalid_token', 'Nieprawidłowy sekret webhooka.', 401);
+            }
+
+            // 2) Most niepodpięty albo źródło tylko-do-odczytu (pull) → 503.
+            //    push() to umiejętność webhooka (WebhookSmsSource), nie portu
+            //    SmsSourceInterface — sprawdzamy jawnie.
+            if (!$ctx->sms instanceof \ProtezaApi\Ports\Sms\SmsSourceInterface
+                || !method_exists($ctx->sms, 'push')) {
+                throw HttpError::of('sms_bridge_unavailable', 'Most SMS nie jest podpięty.', 503);
+            }
+
+            // 3) Walidacja payloadu (webhook jest z zewnątrz — nie ufamy).
+            $parsed = (array) $request->getParsedBody();
+            if ([] === $parsed) {
+                $raw = (string) $request->getBody();
+                $decoded = json_decode($raw, true);
+                $parsed = is_array($decoded) ? $decoded : [];
+            }
+            $from = trim((string) ($parsed['from'] ?? ''));
+            $text = trim((string) ($parsed['text'] ?? ''));
+            if ('' === $from || '' === $text || mb_strlen($from) > 64 || mb_strlen($text) > 4096) {
+                throw HttpError::of('invalid_sms_payload', 'Payload SMS musi mieć pola from i text (do 64/4096 znaków).', 422);
+            }
+            $at = isset($parsed['receivedAt']) ? (int) $parsed['receivedAt'] : null;
+            if (null !== $at && ($at <= 0 || $at > $ctx->clock->now() + 300)) {
+                throw HttpError::of('invalid_sms_payload', 'receivedAt to unix ts z przeszłości (maks. +5 min tolerancji).', 422);
+            }
+
+            // 4) Do skrzynki.
+            $idx = $ctx->sms->push($from, $text, $at);
+            $ctx->logger->info('webhook sms: przyjęty', ['from' => $from, 'at' => $at ?? $ctx->clock->now()]);
+
+            return self::json($response, 202, Envelope::success([
+                'accepted' => true,
+                'position' => $idx,
             ]));
         };
     }

@@ -21,7 +21,7 @@ jobs:
         uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
-          extensions: json, pdo, mbstring
+          extensions: json, pdo, pdo_mysql, mbstring, curl
           coverage: none
 
       - name: Validate composer.json
@@ -30,10 +30,46 @@ jobs:
       - name: Install dependencies
         run: composer install --no-interaction --no-progress --prefer-dist
 
-      - name: Syntax check (src + tests + config)
+      - name: Syntax check (src + tests + config + bin + public)
         run: |
           set -e
-          find src tests config -name '*.php' -print0 | xargs -0 -n1 php -l
+          find src tests config bin public -name '*.php' -print0 | xargs -0 -n1 php -l
 
       - name: Run tests
         run: vendor/bin/phpunit
+
+  integration:
+    name: Integracja MySQL (PdoStorage / PdoSettings)
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: proteza_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -uroot -proot"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+    env:
+      PROTEZA_TEST_DSN: "mysql:host=127.0.0.1;port=3306;dbname=proteza_test"
+      PROTEZA_TEST_USER: root
+      PROTEZA_TEST_PASS: root
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: json, pdo, pdo_mysql, mbstring, curl
+          coverage: none
+
+      - name: Install dependencies
+        run: composer install --no-interaction --no-progress --prefer-dist
+
+      - name: Run tests (integracja MySQL włączona)
+        run: vendor/bin/phpunit --testdox
