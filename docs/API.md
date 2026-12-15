@@ -2,7 +2,7 @@
 
 Kontrakt **samodzielnego serwisu** (`proteza-api-apilo`). Obejmuje wyłącznie
 trasy zaimplementowane w `src/Http/App.php`; nie jest powiązany z żadną
-wtyczką WordPress.
+inną aplikacją.
 
 ## Koperta odpowiedzi
 

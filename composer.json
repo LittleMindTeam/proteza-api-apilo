@@ -1,6 +1,6 @@
 {
     "name": "littlemind/proteza-api-apilo",
-    "description": "Proteza API dla Apilo \u2014 samodzielny serwis + biblioteka: kolejka zada\u0144 z idempotencj\u0105, bramka sesji panelu, kontrakt REST, most SMS 2FA. Bez WordPressa.",
+    "description": "Proteza API dla Apilo \u2014 samodzielny serwis + biblioteka: kolejka zada\u0144 z idempotencj\u0105, bramka sesji panelu, kontrakt REST, most SMS 2FA.",
     "type": "project",
     "license": "GPL-2.0-or-later",
     "keywords": [

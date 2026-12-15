@@ -1,15 +1,16 @@
 # proteza-api-apilo
 
-**Proteza API dla Apilo — samodzielny serwis + biblioteka. Bez WordPressa.**
+**Proteza API dla Apilo — samodzielny serwis + biblioteka.**
 
 Standalone system, który daje panelowi Apilo porządne API REST: asynchroniczną
 kolejkę zadań z idempotencją, bramkę sesji panelu (cooldown / lockout / 2FA),
 most SMS dla kodów jednorazowych i jednolitą kopertę odpowiedzi.
 
-Powstał przez ekstrakcję logiki z działającej wtyczki WP `apilo-proteza-api`
-(wtyczka zostaje osobnym, działającym projektem — tu ani tam nie ma
-zależności między projektami). Logika przenoszona 1:1, wołania WordPressa
-wycięte na porty (`Ports/`).
+Standalone: cała logika siedzi w `src/`, a wołania infrastruktury
+(storage, poczta, źródła SMS, transport HTTP) idą przez porty
+(`Ports/`) — bez frameworka aplikacyjnego i bez zależności od
+zewnętrznych systemów; każdy port da się podmienić własną
+implementacją.
 
 > **Status: kompletny MVP** — wszystkie fazy zbudowane i przetestowane
 > (297 testów / 1029 asercji zielone, z integracją MySQL 297 / 1096).
@@ -131,7 +132,7 @@ POST /internal/session/probe       internal Bearer (keepalive)
 3. **OAuth refresh tokena nie podpięty** — seam `ApiloRest::refresher`
    pusty, 401 = pojedynczy retry bez odświeżenia (wymaga znanego endpointu
    tokena).
-4. **Tylko `order.status` z mutacji** — pozostałe operacje wtyczki
+4. **Tylko `order.status` z mutacji** — pozostałe operacje
    (ceny, pozycje, tagi, dokumenty) nieprzeniesione; czytane są
    tylko listy/szczegóły zamówień.
 5. **Rate-limit w pamięci procesu** (`ArrayRateLimiter`) — przy wielu
