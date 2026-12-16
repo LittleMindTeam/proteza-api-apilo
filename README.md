@@ -20,6 +20,37 @@ implementacją.
 > (297 testów / 1029 asercji zielone, z integracją MySQL 297 / 1096).
 > Znane luki opisuje sekcja „Znane luki”.
 
+## Dlaczego ten projekt istnieje
+
+Oficjalne REST API Apilo (`developer.apilo.cloud`) to kilkadziesiąt
+synchronicznych endpointów zasobów na OAuth — zamówienia, magazyn,
+przesyłki, dokumenty. W praktyce integracji brakuje w nim jednak dokładnie
+tego, czego potrzebuje niezawodna automatyzacja:
+
+- **brak webhooków** — API jest pull-only: o zmianach dowiadujesz się
+  dopiero, gdy sam o nie zapytasz,
+- **brak modelu zadań** — każde wołanie jest natychmiastowe: żadnego
+  `jobId`, kolejki, ponowień ani idempotencji; operacja przerwana
+  rate-limitem czy zrywanym połączeniem po prostu ginie,
+- **panel to nie API** — logowanie do panelu, sesja, handshake 2FA
+  i odbiór kodu SMS nie istnieją po stronie API,
+- **brak warstwy spinającej** — OAuth, mapy słowników, mapowanie polskich
+  nazw statusów na ID i jednolita koperta odpowiedzi zostają do zrobienia
+  po stronie każdego integrującego.
+
+Dlatego endpointy tego serwisu to właśnie te miejsca, których oficjalne
+API Apilo nie obsługuje:
+
+| Nasz endpoint | Czego brakuje w oficjalnym API |
+|---|---|
+| `GET /session/status`, `POST /session/2fa`, `POST /session/unblock` | panelowe logowanie i 2FA — poza API w ogóle |
+| `POST /webhook/sms` | webhooków brak — kod SMS do 2FA trzeba łapać we własnym zakresie |
+| `POST /orders/{id}/status` → `202 {jobId}` + `GET /jobs/{id}` | kolejka zadań z idempotencją i ponowieniami; API jest synchroniczne |
+| `GET /orders/statuses` + status **po polskiej nazwie** | API podaje tylko mapę ID — tu sami ją mapujemy (cache, backoff, kandydaci przy literówce) |
+
+Oficjalne API jest tam, gdzie pasuje (`ApiloRest` robi zwykłe odczyty
+i mutacje przez OAuth) — ten serwis dokłada to, czego w nim nie ma.
+
 ## Co jest w środku
 
 | Element | Opis |
