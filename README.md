@@ -17,7 +17,8 @@ zewnętrznych systemów; każdy port da się podmienić własną
 implementacją.
 
 > **Status: kompletny MVP** — wszystkie fazy zbudowane i przetestowane
-> (297 testów / 1029 asercji zielone, z integracją MySQL 297 / 1096).
+> (419 testów / 1728 asercji zielone; 17 testów integracyjnych MySQL
+> pomijanych bez `PROTEZA_TEST_DSN`, z DSNem komplet).
 > Znane luki opisuje sekcja „Znane luki”.
 
 ## Dlaczego ten projekt istnieje
@@ -47,6 +48,7 @@ API Apilo nie obsługuje:
 | `POST /webhook/sms` | webhooków brak — kod SMS do 2FA trzeba łapać we własnym zakresie |
 | `POST /orders/{id}/status` → `202 {jobId}` + `GET /jobs/{id}` | kolejka zadań z idempotencją i ponowieniami; API jest synchroniczne |
 | `GET /orders/statuses` + status **po polskiej nazwie** | API podaje tylko mapę ID — tu sami ją mapujemy (cache, backoff, kandydaci przy literówce) |
+| `POST /orders/{id}/payment-type` → `202 {jobId}` | oficjalne API nie ma mutacji `paymentType` — robimy to ścieżką panelu UI (formularz + CSRF), z `?dry_run=1` i weryfikacją po zapisie |
 
 Oficjalne API jest tam, gdzie pasuje (`ApiloRest` robi zwykłe odczyty
 i mutacje przez OAuth) — ten serwis dokłada to, czego w nim nie ma.
@@ -151,7 +153,17 @@ GET  /jobs/{id}                    main Bearer
 GET  /orders/statuses|payment-types|tags|documents/map   słowniki (MapCache)
 GET  /orders                       list + filtr (proxy REST Apilo)
 GET  /orders/{id}                  szczegóły
+GET  /documents/series             serie numeracji (odczyt, bez kolejki)
+GET  /orders/{id}/documents|documents/series|proforma   odczyty (proxy)
+GET  /orders/{id}/media/{document} plik dokumentu (proxy)
+GET  /products/{sku}               produkt po SKU (proxy)
+POST /orders                       utworzenie draftu (kolejka)
+POST /orders/{id}/payment-type     panel flow: zmiana formy płatności
 POST /orders/{id}/status           mutacja przez kolejkę (idempotencja)
+POST /orders/{id}/payments         wpłata (kolejka)
+POST /orders/{id}/notes            notatka (kolejka)
+POST|DELETE /orders/{id}/tags[/{tag}]  tagi (kolejka)
+POST /orders/{id}/document         wystawienie dokumentu (flaga features.document)
 POST /webhook/sms                  X-Webhook-Secret albo internal Bearer → 202
 POST /internal/jobs/{id}/run       internal Bearer (loopback spawnera)
 POST /internal/session/probe       internal Bearer (keepalive)
@@ -167,9 +179,10 @@ POST /internal/session/probe       internal Bearer (keepalive)
 3. **OAuth refresh tokena nie podpięty** — seam `ApiloRest::refresher`
    pusty, 401 = pojedynczy retry bez odświeżenia (wymaga znanego endpointu
    tokena).
-4. **Tylko `order.status` z mutacji** — pozostałe operacje
-   (ceny, pozycje, tagi, dokumenty) nieprzeniesione; czytane są
-   tylko listy/szczegóły zamówień.
+4. **Część mutacji jeszcze nieprzeniesiona** — działają `create`,
+   `payment-type`, `status`, `payment`, `note`, `tag`, `document`;
+   brakuje operacji panel-flow na ceny/pozycje/adres faktury
+   (wtyczka: faza C) i panel-fallbacku statusu (faza D).
 5. **Rate-limit w pamięci procesu** (`ArrayRateLimiter`) — przy wielu
    workerach podmień implementację na dzieloną (ta sama sygnatura).
 6. **Brak trasy `GET /jobs` (lista)** — kontrakt jej nie definiuje;

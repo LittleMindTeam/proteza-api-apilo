@@ -75,26 +75,79 @@ Zwraca `ok`, `env`, `queue.counts`, `session.state`, `gate`, `features`.
 Świeże pobranie z Apilo REST → kopia `_last` (stale-while-error) → zapamiętany
 błąd `_fail` z backoffem 60 s. `?refresh=1` omija świeży cache, ale nie backoff.
 
-### Zamówienia (proxy Apilo REST)
+### Zamówienia — odczyty (synchroniczne, bez kolejki)
 
 | Trasa | Opis |
 |---|---|
-| `GET /orders` | lista + filtry (proxy) |
+| `GET /orders` | lista + filtry (proxy Apilo REST) |
 | `GET /orders/{id}` | szczegóły (proxy) |
-| `POST /orders/{id}/status` | **mutacja przez kolejkę** |
+| `GET /orders/statuses` | słownik statusów (`MapCache`, TTL 3600 s) |
+| `GET /orders/payment-types` | słownik form płatności (TTL 3600 s) |
+| `GET /orders/tags` | słownik tagów (TTL 3600 s) |
+| `GET /orders/documents/map` | słownik typów dokumentów (TTL 43200 s) |
+| `GET /documents/series` | serie numeracji dokumentów |
+| `GET /orders/{id}/documents/series` | serie dokumentów zamówienia |
+| `GET /orders/{id}/documents` | lista dokumentów zamówienia |
+| `GET /orders/{id}/proforma` | proforma (proxy) |
+| `GET /orders/{id}/media/{document}` | plik dokumentu (proxy) |
+| `GET /products/{sku}` | produkt po SKU (proxy) |
 
-`POST /orders/{id}/status` — ciało `{ "status": … }` (id liczbowe, key
-`STATUS_*` albo nazwa; walidacja przez słownik — bez mapy = 503
-`apilo_rest_unavailable`). Query:
+Słowniki bez połączenia z Apilo = 503 `apilo_rest_unavailable`;
+awaria pobrania = 502 `status_map_failed` / `payment_map_failed` /
+`tag_map_failed` / `doc_type_map_failed`.
+
+### Zamówienia — mutacje (kolejka)
+
+Wspólne dla wszystkich `POST`/`DELETE` poniżej:
 
 - `?wait=1` (albo `dry_run`) — wykonanie inline, wynik w odpowiedzi;
-- `?dry_run=1` — bez wykonania (walidacja + plan);
+- `?dry_run=1` — podgląd bez zapisu (walidacja + `wouldSubmit` tam, gdzie
+  operacja obsługuje panel flow); zawsze inline i nie zjada
+  Idempotency-Key;
 - `Idempotency-Key` (max 64 znaki) — powtórka zwraca ten sam job
-  (`scope = sha256(operation|order_id|klucz)`).
+  (`scope = sha256(operation|order_id|klucz)`); **powtórka wygrywa
+  nawet z padającym słownikiem** (replay przed resolve).
 
 Bez `wait`: HTTP 202 + `jobId`; stan przez `GET /jobs/{id}`.
 
-Id zamówienia: `/^[A-Za-z0-9._-]{1,32}$/` (bez samek kropek).
+Id zamówienia: `/^[A-Za-z0-9._-]{1,32}$/` (walidacja zawsze PRZED
+słownikiem i kolejką).
+
+| Trasa | Ciało / uwagi |
+|---|---|
+| `POST /orders` | utworzenie draftu — walidacja draftu przed koleijką |
+| `POST /orders/{id}/payment-type` | `{ "paymentType": … }` — **panel flow** (patrz niżej) |
+| `POST /orders/{id}/status` | `{ "status": … }` — resolve w słowniku `statuses` |
+| `POST /orders/{id}/payments` | `{ "amount", "paymentDate", "type", "idExternal"?, "comment"? }` — walidacja pól przed koleijką, `type` resolve w `payment` |
+| `POST /orders/{id}/notes` | `{ "comment", "type": 1\|2 }` — `invalid_comment` / `invalid_note_type` |
+| `POST /orders/{id}/tags` | `{ "tag": … }` — resolve w `tags` |
+| `DELETE /orders/{id}/tags/{tag}` | tag z ścieżki (ten sam resolve) |
+| `POST /orders/{id}/document` | wystawienie dokumentu — **ZA flagą `features.document`** (guard 403 przed walidacją); słownik `docTypes` |
+
+Wartości w ciałach: id liczbowe, `KEY_*` albo nazwa — resolve przez
+`MapResolver` (`invalid_*` / `unknown_*` / `ambiguous_*`, wszystkie 422);
+brak słownika = 503 `apilo_rest_unavailable`.
+
+#### `POST /orders/{id}/payment-type` — panel flow (UI)
+
+REST Apilo nie ma PUT dla `paymentType`, więc zmiana idzie ścieżką panelu:
+GET formularza edycji → parsowanie (CSRF, bieżąca wartość, opcje) →
+de-dupe → walidacja opcji w formularzu → POST z podmienionym polem →
+weryfikacja (REST, fallback: ponowny GET formularza).
+
+Kolejność walidacji w trasie: id → pole **tylko string/int** (JSON
+`42.5`, `true`, tablica = 422 `invalid_payment_type`) → limit 256 znaków
+→ resolve w słowniku `payment` → replay Idempotency-Key → dispatch.
+
+Wynik operacji (`result` w odpowiedzi joba): `updated`, `paymentType`
+(bieżąca/po zmianie), `verifiedVia` (`rest` | `ui_form`), `message`
+(`updated`, `already_set_in_form`, `dry_run_ok`, `payment_option_missing:{id}`,
+`save_http_{code}`, `mismatch_after_save`, `mismatch_after_save_ui`,
+`edit_get_failed`, `edit_field_missing`, `form_parse_failed`,
+`not_configured`…), `wouldSubmit` przy `?dry_run=1`.
+Ściana 2FA / zamknięta bramka = job `failed` z `code: "2fa_required"`.
+
+Idempotency-Key: max 64 znaki; walidacja = 422 `invalid_idempotency_key`.
 
 ### Kolejka
 
@@ -130,6 +183,10 @@ wykonania inline.
 | `missing_token` / `invalid_token` | 401 | brak lub zły Bearer / sekret webhooka |
 | `rate_limited` | 429 | przekroczony bucket (+ `nextAttemptAt`) |
 | `invalid_order_id` / `invalid_status` / `invalid_idempotency_key` | 422 | walidacja wejścia |
+| `invalid_payment_type` / `invalid_tag` | 422 | pole nie-string/int (JSON `4.5`, `true`, tablica) |
+| `unknown_*` / `ambiguous_*` | 422 | nierozpoznany wpis słownika (+ `candidates` przy ambiguous) |
+| `invalid_amount` / `invalid_payment_date` / `invalid_id_external` / `invalid_comment` / `invalid_note_type` | 422 | walidacja pól mutacji |
+| `payment_option_missing:{id}` | 502 | opcja nieobecna w formularzu panelu (wynik joba) |
 | `apilo_rest_unavailable` | 503 | brak połączenia z Apilo / brak słownika |
 | `job_not_found` | 404 | nieznane `jobId` |
 | `status_change_failed` | 502 | mutacja nieudana (wynik joba) |
