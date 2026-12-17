@@ -5,12 +5,15 @@ declare(strict_types=1);
 namespace ProtezaApi\Http;
 
 use ProtezaApi\Apilo\ApiloRest;
+use ProtezaApi\Apilo\DocumentReads;
 use ProtezaApi\Apilo\MapCache;
 use ProtezaApi\Apilo\MapResolver;
 use ProtezaApi\Apilo\OrderNoteOp;
 use ProtezaApi\Apilo\OrderPaymentOp;
 use ProtezaApi\Apilo\OrderStatusOp;
 use ProtezaApi\Apilo\OrderTagOp;
+use ProtezaApi\Apilo\ProductLookupOp;
+use ProtezaApi\Apilo\SeriesOp;
 use ProtezaApi\Core\Envelope;
 use ProtezaApi\Gate\SessionGate;
 use ProtezaApi\Queue\JobRepository;
@@ -83,6 +86,16 @@ final class App
         $app->post('/orders/{id}/notes', self::orderNote($ctx));
         $app->post('/orders/{id}/tags', self::orderTag($ctx, OrderTagOp::ACTION_ATTACH));
         $app->delete('/orders/{id}/tags/{tag}', self::orderTag($ctx, OrderTagOp::ACTION_DETACH));
+
+        // Odczyty dokumentów/serii i produktu — TAKŻE przed GET /orders/{id}
+        // (kolejność jak we wtyczce, komentarz wyżej). Bez kolejki i bez
+        // flag: niczego nie zmieniamy w Apilo.
+        $app->get('/documents/series', self::documentSeries($ctx));
+        $app->get('/orders/{id}/documents/series', self::orderDocumentSeries($ctx));
+        $app->get('/orders/{id}/documents', self::orderDocuments($ctx));
+        $app->get('/orders/{id}/proforma', self::orderProforma($ctx));
+        $app->get('/orders/{id}/media/{document}', self::orderMedia($ctx));
+        $app->get('/products/{sku}', self::productFetch($ctx));
 
         $app->get('/orders/{id}', self::orderFetch($ctx));
 
@@ -508,6 +521,248 @@ final class App
             }
 
             return self::json($response, 200, Envelope::success(['order' => $res['data']]));
+        };
+    }
+
+    /** Fabryka opa serii (odczyt z cache 90 s — patrz SeriesOp). */
+    private static function seriesOp(Ctx $ctx): SeriesOp
+    {
+        return new SeriesOp(self::rest($ctx), $ctx->settings, $ctx->clock, $ctx->logger);
+    }
+
+    /** Fabryka odczytów dokumentów (mapa typów z rejestracji Bootstrapu). */
+    private static function documentReads(Ctx $ctx): DocumentReads
+    {
+        $docTypes = (is_array($ctx->maps) && (($ctx->maps['docTypes'] ?? null) instanceof MapCache))
+            ? $ctx->maps['docTypes']
+            : null;
+
+        return new DocumentReads(self::rest($ctx), self::seriesOp($ctx), $docTypes, $ctx->logger);
+    }
+
+    /**
+     * GET /documents/series — stan serii numeracji PA/FA (API §3.1).
+     *
+     * Query: `?type=receipt|invoice|PA|FA|5|1` (domyślnie alias `receipt`),
+     * `?refresh=1` (pomiń cache 90 s). Odczyt BEZ kolejki.
+     */
+    private static function documentSeries(Ctx $ctx): callable
+    {
+        return function (ServerRequestInterface $request, ResponseInterface $response) use ($ctx): ResponseInterface {
+            $raw = $request->getQueryParams()['type'] ?? null;
+            // Domyślny alias 'receipt' przechodzi przez predict bez
+            // normalize (jak we wtyczce) — trafia w typ paragonu, bo
+            // lookup rozróżnia tylko 'FA'.
+            $series = (null === $raw || '' === trim((string) $raw))
+                ? 'receipt'
+                : SeriesOp::normalizeSeries($raw);
+            if (null === $series) {
+                throw HttpError::of('invalid_series', 'Parametr "type": receipt | invoice | PA | FA | 5 | 1.', 422);
+            }
+            $fresh = '1' === (string) ($request->getQueryParams()['refresh'] ?? '');
+
+            $r = self::seriesOp($ctx)->predict($series, $fresh);
+            if (empty($r['ok'])) {
+                $code = (string) ($r['code'] ?: 'series_fetch_failed');
+                $status = 502;
+                if ('apilo_rest_unavailable' === $code) {
+                    $status = 503;
+                } elseif ('series_fetch_unauthorized' === $code) {
+                    $status = 401;
+                }
+                throw HttpError::of($code, (string) $r['message'], $status);
+            }
+
+            return self::json($response, 200, Envelope::success([
+                'series'          => $r['series'],
+                'lastNumber'      => $r['lastNumber'],
+                'predictedNumber' => $r['predictedNumber'],
+                'totalCount'      => $r['totalCount'],
+                'cachedAt'        => $r['cachedAt'],
+                'fresh'           => $r['fresh'],
+                'cacheSeconds'    => SeriesOp::CACHE_TTL,
+            ]));
+        };
+    }
+
+    /**
+     * GET /orders/{id}/documents/series — stan serii W KONTEKŚCIE
+     * zamówienia (A4b): paymentStatus bramki + istniejący dokument +
+     * predykcja w jednym odczycie (API §3.1).
+     */
+    private static function orderDocumentSeries(Ctx $ctx): callable
+    {
+        return function (ServerRequestInterface $request, ResponseInterface $response, array $args) use ($ctx): ResponseInterface {
+            $orderId = trim((string) ($args['id'] ?? ''));
+            if (!self::validOrderId($orderId)) {
+                throw HttpError::of('invalid_order_id', 'Id zamówienia: 1-32 znaki ze zbioru [A-Za-z0-9._-].', 422);
+            }
+
+            $raw = $request->getQueryParams()['type'] ?? null;
+            $series = (null === $raw || '' === trim((string) $raw))
+                ? 'PA'
+                : SeriesOp::normalizeSeries($raw);
+            if (null === $series) {
+                throw HttpError::of('invalid_series', 'Parametr "type": receipt | invoice | PA | FA | 5 | 1.', 422);
+            }
+            $fresh = '1' === (string) ($request->getQueryParams()['refresh'] ?? '');
+
+            $r = self::documentReads($ctx)->seriesForOrder($orderId, $series, $fresh);
+            if (empty($r['success'])) {
+                $code = (string) ($r['code'] ?: 'series_fetch_failed');
+                $status = 502;
+                if ('apilo_rest_unavailable' === $code) {
+                    $status = 503;
+                } elseif (in_array($code, ['order_fetch_unauthorized', 'series_fetch_unauthorized'], true)) {
+                    $status = 401;
+                } elseif ('order_not_found' === $code) {
+                    $status = 404;
+                }
+                throw HttpError::of($code, (string) $r['message'], $status);
+            }
+
+            return self::json($response, 200, Envelope::success($r));
+        };
+    }
+
+    /** GET /orders/{id}/documents — lista dokumentów zamówienia (API §3.1). */
+    private static function orderDocuments(Ctx $ctx): callable
+    {
+        return function (ServerRequestInterface $request, ResponseInterface $response, array $args) use ($ctx): ResponseInterface {
+            $orderId = trim((string) ($args['id'] ?? ''));
+            if (!self::validOrderId($orderId)) {
+                throw HttpError::of('invalid_order_id', 'Id zamówienia: 1-32 znaki ze zbioru [A-Za-z0-9._-].', 422);
+            }
+
+            $list = self::documentReads($ctx)->listDocuments($orderId);
+            if (empty($list['success'])) {
+                throw HttpError::of(
+                    (string) $list['code'],
+                    (string) $list['message'],
+                    (int) ($list['http'] ?? 502)
+                );
+            }
+
+            return self::json($response, 200, Envelope::success([
+                'order'      => $orderId,
+                'documents'  => $list['documents'],
+                'totalCount' => $list['totalCount'],
+            ]));
+        };
+    }
+
+    /** GET /orders/{id}/proforma — proforma jako PDF base64 (API §3.1). */
+    private static function orderProforma(Ctx $ctx): callable
+    {
+        return function (ServerRequestInterface $request, ResponseInterface $response, array $args) use ($ctx): ResponseInterface {
+            $orderId = trim((string) ($args['id'] ?? ''));
+            if (!self::validOrderId($orderId)) {
+                throw HttpError::of('invalid_order_id', 'Id zamówienia: 1-32 znaki ze zbioru [A-Za-z0-9._-].', 422);
+            }
+
+            $out = self::documentReads($ctx)->fetchProforma($orderId);
+            if (empty($out['success'])) {
+                throw HttpError::of(
+                    (string) ($out['code'] ?? 'proforma_failed'),
+                    (string) ($out['message'] ?? 'Nie udało się pobrać proformy.'),
+                    (int) ($out['http'] ?? 502)
+                );
+            }
+
+            return self::json($response, 200, Envelope::success([
+                'order'     => $orderId,
+                'document'  => $out['document'],
+                'mime'      => 'application/pdf',
+                'size'      => $out['size'],
+                'pdfBase64' => $out['pdfBase64'],
+            ]));
+        };
+    }
+
+    /**
+     * GET /orders/{id}/media/{document} — generyczny PDF dowolnego
+     * dokumentu zamówienia (faza D, API §3.1). `{document}` = id z listy
+     * `GET /orders/{id}/documents` (upstream przyjmuje samo `\d+`).
+     */
+    private static function orderMedia(Ctx $ctx): callable
+    {
+        return function (ServerRequestInterface $request, ResponseInterface $response, array $args) use ($ctx): ResponseInterface {
+            $orderId = trim((string) ($args['id'] ?? ''));
+            if (!self::validOrderId($orderId)) {
+                throw HttpError::of('invalid_order_id', 'Id zamówienia: 1-32 znaki ze zbioru [A-Za-z0-9._-].', 422);
+            }
+            $docId = trim((string) ($args['document'] ?? ''));
+            if (1 !== preg_match('/^\d{1,11}$/', $docId)) {
+                throw HttpError::of(
+                    'invalid_document_id',
+                    'Id dokumentu: same cyfry (1–11) z listy GET /orders/{id}/documents.',
+                    422
+                );
+            }
+
+            $out = self::documentReads($ctx)->fetchMedia($orderId, (int) $docId);
+            if (empty($out['success'])) {
+                throw HttpError::of(
+                    (string) ($out['code'] ?? 'document_fetch_failed'),
+                    (string) ($out['message'] ?? 'Nie udało się pobrać dokumentu.'),
+                    (int) ($out['http'] ?? 502)
+                );
+            }
+
+            return self::json($response, 200, Envelope::success([
+                'order'      => $orderId,
+                'documentId' => (int) $docId,
+                'mime'       => 'application/pdf',
+                'size'       => $out['size'],
+                'pdfBase64'  => $out['pdfBase64'],
+            ]));
+        };
+    }
+
+    /**
+     * GET /products/{sku} — lookup produktu w magazynie (API §3.1).
+     *
+     * Mapowanie: brak konfiguracji → 503, http_404 → 404 (kontrakt #2:
+     * „brak"), pozostałe http i błędy transportu → 502 (NIE 401 — klient
+     * pomyliłby to z odrzuceniem naszego Bearera).
+     */
+    private static function productFetch(Ctx $ctx): callable
+    {
+        return function (ServerRequestInterface $request, ResponseInterface $response, array $args) use ($ctx): ResponseInterface {
+            $sku = trim((string) ($args['sku'] ?? ''));
+            if (1 !== preg_match('/^[A-Za-z0-9._-]{1,64}$/', $sku)) {
+                throw HttpError::of('invalid_sku', 'SKU: 1-64 znaki ze zbioru [A-Za-z0-9._-].', 422);
+            }
+
+            $found = ProductLookupOp::find(self::rest($ctx), $sku);
+
+            if (!empty($found['error'])) {
+                $msg = (string) ($found['message'] ?? '');
+                if ('apilo_rest_unavailable' === $msg || 'apilo_rest_not_connected' === $msg) {
+                    throw HttpError::of('apilo_rest_unavailable', 'Brak połączenia z magazynem Apilo.', 503);
+                }
+                if ('http_404' === $msg) {
+                    // 404 z endpointu listy = dla konsumenta „brak" —
+                    // zgodnie z kontraktem #2 nie rozróżniamy dalej.
+                    throw HttpError::of('product_not_found', 'Nie znaleziono produktu o podanym SKU.', 404);
+                }
+                // Pozostałe http_*** i błędy transportu (0-code) → 502.
+                throw HttpError::of('product_lookup_failed', 'Nie udało się odczytać produktu z Apilo.', 502);
+            }
+
+            if (empty($found['found'])) {
+                throw HttpError::of('product_not_found', 'Nie znaleziono produktu o podanym SKU.', 404);
+            }
+
+            $row = is_array($found['product'] ?? null) ? $found['product'] : [];
+            return self::json($response, 200, Envelope::success([
+                'product' => [
+                    'sku'          => (string) ($row['sku'] ?? ''),
+                    'name'         => (string) ($row['name'] ?? ''),
+                    'priceWithTax' => $row['priceWithTax'] ?? null,
+                    'tax'          => $row['tax'] ?? null,
+                ],
+            ]));
         };
     }
 
