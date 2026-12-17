@@ -7,6 +7,7 @@ namespace ProtezaApi;
 use ProtezaApi\Apilo\ApiloClient;
 use ProtezaApi\Apilo\ApiloRest;
 use ProtezaApi\Apilo\MapCache;
+use ProtezaApi\Apilo\OrderCreateOp;
 use ProtezaApi\Apilo\OrderDocumentOp;
 use ProtezaApi\Apilo\OrderNoteOp;
 use ProtezaApi\Apilo\OrderPaymentOp;
@@ -121,6 +122,7 @@ final class Bootstrap
         $maps = self::maps($rest, $settings, $clock, $logger);
         // Kolejność jak w bootstrapie wtyczki: create → status → payment →
         // note → tag → document (kolejne opy dopisujemy w tym porządku).
+        OrderCreateOp::register($runner, $rest, $settings, $logger);
         OrderStatusOp::register($runner, $rest, $settings, $maps['statuses'] ?? null, $logger);
         OrderPaymentOp::register($runner, $rest, $logger);
         OrderNoteOp::register($runner, $rest, $logger);

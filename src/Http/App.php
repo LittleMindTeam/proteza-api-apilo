@@ -8,6 +8,7 @@ use ProtezaApi\Apilo\ApiloRest;
 use ProtezaApi\Apilo\DocumentReads;
 use ProtezaApi\Apilo\MapCache;
 use ProtezaApi\Apilo\MapResolver;
+use ProtezaApi\Apilo\OrderCreateOp;
 use ProtezaApi\Apilo\OrderDocumentOp;
 use ProtezaApi\Apilo\OrderNoteOp;
 use ProtezaApi\Apilo\OrderPaymentOp;
@@ -82,6 +83,8 @@ final class App
         // Mutacje i trasy szczegółowe PRZED GET /orders/{id} (kolejność
         // jak we wtyczce — specyficzne ścieżki nie mogą zniknąć pod
         // wzorcem {id}).
+        // Utworzenie zamówienia (kolejka) — walidacja draftu PRZED kolejką.
+        $app->post('/orders', self::orderCreate($ctx));
         $app->post('/orders/{id}/status', self::orderStatus($ctx));
         $app->post('/orders/{id}/payments', self::orderPayments($ctx));
         $app->post('/orders/{id}/notes', self::orderNote($ctx));
@@ -768,6 +771,45 @@ final class App
                     'tax'          => $row['tax'] ?? null,
                 ],
             ]));
+        };
+    }
+
+    /**
+     * POST /orders — utworzenie zamówienia w Apilo (serce scenariusza czatowego).
+     *
+     * Kolejność jak we wtyczce: walidacja draftu (`parseOrder`, czysta —
+     * złe żądanie nie tworzy joba) → ref joba = idExternal (do 32 znaków)
+     * → dispatch_op (async / ?wait=1 / ?dry_run=1; dry_run buduje payload
+     * jako wouldSubmit bez sieci).
+     */
+    private static function orderCreate(Ctx $ctx): callable
+    {
+        return function (ServerRequestInterface $request, ResponseInterface $response, array $args) use ($ctx): ResponseInterface {
+            $body = (array) $request->getParsedBody();
+
+            $parsed = OrderCreateOp::parseOrder($body);
+            if (empty($parsed['success'])) {
+                throw HttpError::of(
+                    'invalid_order',
+                    (string) ($parsed['message'] ?? 'Nieprawidłowe dane zamówienia.'),
+                    422
+                );
+            }
+
+            // Ref joba w Dzienniku: idExternal nadawcy (o ile podany).
+            $ref = mb_substr((string) ($parsed['draft']['idExternal'] ?? ''), 0, 32);
+
+            $flags = self::dispatchFlags($request, $body);
+            $dispatcher = new OpDispatcher($ctx->jobs, $ctx->runner);
+            $out = $dispatcher->dispatch(
+                OrderCreateOp::OP,
+                $ref,
+                ['order' => $parsed['draft']],
+                $flags['idem'],
+                $flags['dry'],
+                $flags['wait']
+            );
+            return self::json($response, $out['status'], $out['body']);
         };
     }
 
