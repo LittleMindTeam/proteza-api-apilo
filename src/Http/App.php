@@ -7,7 +7,9 @@ namespace ProtezaApi\Http;
 use ProtezaApi\Apilo\ApiloRest;
 use ProtezaApi\Apilo\MapCache;
 use ProtezaApi\Apilo\MapResolver;
+use ProtezaApi\Apilo\OrderNoteOp;
 use ProtezaApi\Apilo\OrderStatusOp;
+use ProtezaApi\Apilo\OrderTagOp;
 use ProtezaApi\Core\Envelope;
 use ProtezaApi\Gate\SessionGate;
 use ProtezaApi\Queue\JobRepository;
@@ -71,8 +73,16 @@ final class App
         $app->get('/orders/tags', self::mapRoute($ctx, 'tags', 'tags'));
         $app->get('/orders/documents/map', self::mapRoute($ctx, 'docTypes', 'docTypes'));
         $app->get('/orders', self::ordersList($ctx));
-        $app->get('/orders/{id}', self::orderFetch($ctx));
+
+        // Mutacje i trasy szczegółowe PRZED GET /orders/{id} (kolejność
+        // jak we wtyczce — specyficzne ścieżki nie mogą zniknąć pod
+        // wzorcem {id}).
         $app->post('/orders/{id}/status', self::orderStatus($ctx));
+        $app->post('/orders/{id}/notes', self::orderNote($ctx));
+        $app->post('/orders/{id}/tags', self::orderTag($ctx, OrderTagOp::ACTION_ATTACH));
+        $app->delete('/orders/{id}/tags/{tag}', self::orderTag($ctx, OrderTagOp::ACTION_DETACH));
+
+        $app->get('/orders/{id}', self::orderFetch($ctx));
 
         $app->post('/internal/jobs/{id}/run', self::internalRun($ctx));
         $app->post('/internal/session/probe', self::internalProbe($ctx));
@@ -529,24 +539,17 @@ final class App
                 $raw = mb_substr($raw, 0, 256);
             }
 
-            $query = $request->getQueryParams();
-            $dry = '1' === (string) ($query['dry_run'] ?? '') || !empty($body['dryRun']);
-            $wait = $dry || '1' === (string) ($query['wait'] ?? '');
-            $idem = trim((string) $request->getHeaderLine('Idempotency-Key'));
-            if (strlen($idem) > OpDispatcher::MAX_IDEMPOTENCY_LENGTH) {
-                throw HttpError::of(
-                    'invalid_idempotency_key',
-                    'Idempotency-Key może mieć najwyżej ' . OpDispatcher::MAX_IDEMPOTENCY_LENGTH . ' znaków.',
-                    422
-                );
-            }
+            $flags = self::dispatchFlags($request, $body);
+            $dry = $flags['dry'];
+            $wait = $flags['wait'];
+            $idem = $flags['idem'];
 
             // Resolve w słowniku (bez mapy = brak możliwości walidacji).
             $resolved = self::resolveStatus($ctx, $raw);
             if (empty($resolved['ok'])) {
                 // Powtórka Idempotency-Key PRZED uznaniem błędu: nieświeży
                 // cache nie może zepsuć powtórki (scope nie zależy od payloadu).
-                $replay = self::idempotentReplay($ctx, $orderId, $idem, $dry, $wait);
+                $replay = self::idempotentReplay($ctx, OrderStatusOp::OP, $orderId, $idem, $dry, $wait);
                 if (null !== $replay) {
                     return self::json($response, $replay['status'], $replay['body']);
                 }
@@ -573,30 +576,144 @@ final class App
     }
 
     /**
-     * Rozpoznanie statusu przez MapResolver + MapCache (wynik resolve,
-     * NIGDY wyjątek — wołający mapuje kod/http na envelope).
+     * POST /orders/{id}/notes — notatka do zamówienia (kolejka).
+     *
+     * Walidacja id → walidacji komentarza i typu → dispatch_op.
+     * Bez słownika, więc bez ścieżki replay-przed-resolve.
+     */
+    private static function orderNote(Ctx $ctx): callable
+    {
+        return function (ServerRequestInterface $request, ResponseInterface $response, array $args) use ($ctx): ResponseInterface {
+            $orderId = trim((string) ($args['id'] ?? ''));
+            if (!self::validOrderId($orderId)) {
+                throw HttpError::of('invalid_order_id', 'Id zamówienia: 1-32 znaki ze zbioru [A-Za-z0-9._-].', 422);
+            }
+
+            $body = (array) $request->getParsedBody();
+
+            $comment = OrderNoteOp::parseComment($body['comment'] ?? null);
+            if (null === $comment) {
+                throw HttpError::of(
+                    'invalid_comment',
+                    'Pole "comment" jest wymagane (niepusty tekst, maks. ' . OrderNoteOp::COMMENT_MAX . ' znaków).',
+                    422
+                );
+            }
+            $type = OrderNoteOp::parseType($body['type'] ?? null);
+            if (null === $type) {
+                throw HttpError::of('invalid_note_type', 'Pole "type" musi być 1 (wiadomość od klienta) albo 2 (notatka wewnętrzna).', 422);
+            }
+
+            $flags = self::dispatchFlags($request, $body);
+            $dispatcher = new OpDispatcher($ctx->jobs, $ctx->runner);
+            $out = $dispatcher->dispatch(
+                OrderNoteOp::OP,
+                $orderId,
+                ['comment' => $comment, 'type' => $type],
+                $flags['idem'],
+                $flags['dry'],
+                $flags['wait']
+            );
+            return self::json($response, $out['status'], $out['body']);
+        };
+    }
+
+    /**
+     * POST /orders/{id}/tags · DELETE /orders/{id}/tags/{tag} — tagi.
+     *
+     * Jedna operacja na obie trasy (różnicuje je `action`), resolve
+     * w słowniku tagów przed kolejką — jak statusy (replay przed resolve).
+     *
+     * @param string $action OrderTagOp::ACTION_ATTACH|ACTION_DETACH.
+     */
+    private static function orderTag(Ctx $ctx, string $action): callable
+    {
+        return function (ServerRequestInterface $request, ResponseInterface $response, array $args) use ($ctx, $action): ResponseInterface {
+            $orderId = trim((string) ($args['id'] ?? ''));
+            if (!self::validOrderId($orderId)) {
+                throw HttpError::of('invalid_order_id', 'Id zamówienia: 1-32 znaki ze zbioru [A-Za-z0-9._-].', 422);
+            }
+
+            $body = (array) $request->getParsedBody();
+            $raw = OrderTagOp::ACTION_ATTACH === $action
+                ? ($body['tag'] ?? null)
+                : ($args['tag'] ?? null);
+            if (!is_string($raw) && !is_int($raw)) {
+                throw HttpError::of(
+                    'invalid_tag',
+                    'Pole "tag" musi być id (liczbą), key albo nazwą tagu. Lista: GET /orders/tags.',
+                    422
+                );
+            }
+            if (is_string($raw) && strlen($raw) > 256) {
+                $raw = mb_substr($raw, 0, 256);
+            }
+
+            $flags = self::dispatchFlags($request, $body);
+
+            $resolved = self::resolveMap($ctx, 'tags', 'tag', 'tag', $raw, self::tagMessages());
+            if (empty($resolved['ok'])) {
+                $replay = self::idempotentReplay($ctx, OrderTagOp::OP, $orderId, $flags['idem'], $flags['dry'], $flags['wait']);
+                if (null !== $replay) {
+                    return self::json($response, $replay['status'], $replay['body']);
+                }
+                $extra = !empty($resolved['candidates']) ? ['candidates' => $resolved['candidates']] : [];
+                throw HttpError::of((string) $resolved['code'], (string) $resolved['message'], (int) $resolved['http'], $extra);
+            }
+
+            $dispatcher = new OpDispatcher($ctx->jobs, $ctx->runner);
+            $out = $dispatcher->dispatch(
+                OrderTagOp::OP,
+                $orderId,
+                ['tag' => (int) $resolved['tag']['id'], 'action' => $action],
+                $flags['idem'],
+                $flags['dry'],
+                $flags['wait']
+            );
+            return self::json($response, $out['status'], $out['body']);
+        };
+    }
+
+    /**
+     * Rozpoznanie statusu (wąska wrzutka na wspólny resolveMap).
      *
      * @return array{ok:bool, status:?array, code:string, http:int, message:string, candidates?:array}
      */
     private static function resolveStatus(Ctx $ctx, mixed $raw): array
     {
-        $map = is_array($ctx->maps) ? ($ctx->maps['statuses'] ?? null) : null;
+        return self::resolveMap($ctx, 'statuses', 'status', 'status', $raw, self::statusMessages());
+    }
+
+    /**
+     * Rozpoznanie wartości przez MapResolver + MapCache (wynik resolve,
+     * NIGDY wyjątek — wołający mapuje kod/http na envelope).
+     *
+     * Klucz wyniku w `$field` (MapResolver kładzie rezultat pod nim).
+     *
+     * @param string $spec     klucz w $ctx->maps (statuses|payment|tags|docTypes).
+     * @param string $field    klucz encji w wyniku ('status'|'paymentType'|'tag'|'docType').
+     * @param string $kind     prefiks kodów błędu ('status' → invalid/unknown/ambiguous_status).
+     * @param array  $messages {invalid, unknown, ambiguous} — teksty z placeholderami.
+     * @return array{ok:bool, <field>:?array, code:string, http:int, message:string, candidates?:array}
+     */
+    private static function resolveMap(Ctx $ctx, string $spec, string $field, string $kind, mixed $raw, array $messages): array
+    {
+        $map = is_array($ctx->maps) ? ($ctx->maps[$spec] ?? null) : null;
         if (!$map instanceof MapCache) {
             return [
                 'ok'      => false,
-                'status'  => null,
+                $field    => null,
                 'code'    => 'apilo_rest_unavailable',
                 'http'    => 503,
-                'message' => 'Brak połączenia z Apilo: brak słownika statusów.',
+                'message' => 'Brak połączenia z Apilo: brak słownika.',
             ];
         }
 
-        $messages = self::statusMessages();
         $cat = $map->get(false);
         if (!$cat['ok']) {
             return [
                 'ok'      => false,
-                'status'  => null,
+                $field    => null,
                 'code'    => (string) $cat['code'],
                 'http'    => (int) $cat['http'],
                 'message' => (string) $cat['message'],
@@ -606,8 +723,8 @@ final class App
         $resolve = static fn (array $items, bool $fresh, ?callable $retry): array => MapResolver::resolve([
             'input'    => $raw,
             'items'    => $items,
-            'field'    => 'status',
-            'kind'     => 'status',
+            'field'    => $field,
+            'kind'     => $kind,
             'fresh'    => $fresh,
             'retry'    => $retry,
             'messages' => $messages,
@@ -615,12 +732,12 @@ final class App
 
         // Nieznane id przy nieświeżym cache = jedno ponowne pobranie
         // (bez obejścia backoffu — padający upstream i tak da błąd mapy).
-        return $resolve($cat['items'], (bool) $cat['fresh'], static function ($in) use ($map): array {
+        return $resolve($cat['items'], (bool) $cat['fresh'], static function ($in) use ($map, $field, $kind, $messages): array {
             $again = $map->get(true);
             if (!$again['ok']) {
                 return [
                     'ok'      => false,
-                    'status'  => null,
+                    $field    => null,
                     'code'    => (string) $again['code'],
                     'http'    => (int) $again['http'],
                     'message' => (string) $again['message'],
@@ -629,10 +746,10 @@ final class App
             return MapResolver::resolve([
                 'input'    => $in,
                 'items'    => $again['items'],
-                'field'    => 'status',
-                'kind'     => 'status',
+                'field'    => $field,
+                'kind'     => $kind,
                 'fresh'    => (bool) $again['fresh'],
-                'messages' => self::statusMessages(),
+                'messages' => $messages,
             ]);
         });
     }
@@ -647,6 +764,38 @@ final class App
         ];
     }
 
+    /** @return array{invalid:string, unknown:string, ambiguous:string} */
+    private static function tagMessages(): array
+    {
+        return [
+            'invalid'   => 'Pole "tag" musi być id (liczbą), key albo nazwą tagu. Lista: GET /orders/tags.',
+            'unknown'   => 'Nie rozpoznano tagu "{shown}". Lista tagów: GET /orders/tags.',
+            'ambiguous' => 'Tag "{shown}" pasuje do {count} pozycji — podaj dokładniej (id albo key). Lista: GET /orders/tags.',
+        ];
+    }
+
+    /**
+     * Wspólne flagi dispatch_op: dry_run / wait / Idempotency-Key
+     * (z walidacją długości — identyczne dla każdej mutacji).
+     *
+     * @return array{dry:bool, wait:bool, idem:string}
+     */
+    private static function dispatchFlags(ServerRequestInterface $request, array $body): array
+    {
+        $query = $request->getQueryParams();
+        $dry = '1' === (string) ($query['dry_run'] ?? '') || !empty($body['dryRun']);
+        $wait = $dry || '1' === (string) ($query['wait'] ?? '');
+        $idem = trim((string) $request->getHeaderLine('Idempotency-Key'));
+        if (strlen($idem) > OpDispatcher::MAX_IDEMPOTENCY_LENGTH) {
+            throw HttpError::of(
+                'invalid_idempotency_key',
+                'Idempotency-Key może mieć najwyżej ' . OpDispatcher::MAX_IDEMPOTENCY_LENGTH . ' znaków.',
+                422
+            );
+        }
+        return ['dry' => $dry, 'wait' => $wait, 'idem' => $idem];
+    }
+
     /**
      * Powtórka z `Idempotency-Key`, gdy resolve odrzucił żądanie.
      *
@@ -654,14 +803,15 @@ final class App
      * więc istniejący job odszukamy przed słownikiem — padający upstream
      * nie psuje powtórki.
      *
+     * @param string $op nazwa operacji (OrderStatusOp::OP, OrderNoteOp::OP, …).
      * @return array{status:int, body:array}|null null = brak powtórki.
      */
-    private static function idempotentReplay(Ctx $ctx, string $orderId, string $idem, bool $dry, bool $wait): ?array
+    private static function idempotentReplay(Ctx $ctx, string $op, string $orderId, string $idem, bool $dry, bool $wait): ?array
     {
         if ('' === $idem || $dry) {
             return null; // podgląd nie ma klucza (scopeKey zwraca '')
         }
-        $stored = JobRepository::scopeKey(OrderStatusOp::OP, $orderId, [], $idem);
+        $stored = JobRepository::scopeKey($op, $orderId, [], $idem);
         if ('' === $stored) {
             return null;
         }

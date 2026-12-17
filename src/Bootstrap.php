@@ -7,7 +7,9 @@ namespace ProtezaApi;
 use ProtezaApi\Apilo\ApiloClient;
 use ProtezaApi\Apilo\ApiloRest;
 use ProtezaApi\Apilo\MapCache;
+use ProtezaApi\Apilo\OrderNoteOp;
 use ProtezaApi\Apilo\OrderStatusOp;
+use ProtezaApi\Apilo\OrderTagOp;
 use ProtezaApi\Apilo\SmsOtpBridge;
 use ProtezaApi\Gate\Keepalive;
 use ProtezaApi\Gate\SessionGate;
@@ -115,7 +117,11 @@ final class Bootstrap
         // seam zostaje pusty (401 = pojedynczy retry bez odświeżenia).
 
         $maps = self::maps($rest, $settings, $clock, $logger);
+        // Kolejność jak w bootstrapie wtyczki: create → status → payment →
+        // note → tag → document (kolejne opy dopisujemy w tym porządku).
         OrderStatusOp::register($runner, $rest, $settings, $maps['statuses'] ?? null, $logger);
+        OrderNoteOp::register($runner, $rest, $logger);
+        OrderTagOp::register($runner, $rest, $logger);
 
         $secret = (string) $settings->get('auth.secret', '');
         $internal = (string) $settings->get('auth.internal_secret', '');
