@@ -32,7 +32,11 @@ use ProtezaApi\Tests\Support\HttpHarness;
  *    zapis z redirectem do detail (ui_form), save_not_confirmed;
  *  - trasy REST: 422 przed kolejką, invalid_order_id, strażnik budżetu
  *    (inline_budget_exceeded + retryable), ?dry_run=1 / ?wait=1 / async 202,
- *    Idempotency-Key (dedup), 401 bez Bearer.
+ *    Idempotency-Key (dedup), 401 bez Bearer;
+ *  - ścieżki błędów: ściana 2FA (`2fa_required`), `parse_form_failed`
+ *    (brak CSRF), `save_http_500`, `verify_unavailable` (weryfikacja REST
+ *    pada po udanym zapisie), `remove_unconfirmed` (wiersz wciąż obecny)
+ *    oraz prefetch 2xx z nie-JSON-em → `prefetch_failed`.
  *
  * Świadome nierówności kontraktu (1:1 z wtyczką): guard `not_configured`
  * w prices/remove/invoice daje TYLKO message, w items także code.
@@ -229,6 +233,14 @@ final class OrderUiHttpTest extends TestCase
             'qtyModified bez qty'
         );
         self::assertNull(OrderUiRules::parsePriceTargets([['price' => 1]]), 'ani sku ani nazwy');
+        self::assertNull(
+            OrderUiRules::parsePriceTargets([['sku' => 'A', 'price' => 1, 'qty' => 0.5]]),
+            'qty ułamkowe (<1) odrzucone, nie uciszane do 0'
+        );
+        self::assertNull(
+            OrderUiRules::parsePriceTargets([['sku' => 'A', 'price' => 1, 'qty' => 0]]),
+            'qty = 0'
+        );
     }
 
     public function testAddItemsValidator(): void
@@ -683,6 +695,115 @@ final class OrderUiHttpTest extends TestCase
         self::assertArrayHasKey('order[orderItems][1][originalName]', $f, 'usługa zachowana');
         self::assertArrayHasKey('order[orderItems][2][originalPriceWithTax]', $f, 'wiersz 2 zachowany');
         self::assertSame('csrf-items-xyz', $f['order[_token]'], 'CSRF zachowany');
+    }
+
+    /* ============ F. ścieżki błędów 4 flowów (uwaga code-reviewera) ======== */
+
+    public function testPrices2faWallSetsCodeRequired(): void
+    {
+        $this->prefetch(self::rawFull());
+        $this->scriptEdit(self::fixture('two-factor.html'));
+
+        $out = $this->handle(OrderUiOp::PRICES, [
+            'targets' => OrderUiRules::parsePriceTargets([
+                ['sku' => 'JMPJMP5', 'name' => 'Gitarzysta SSQ JMPJMP5', 'price' => 2799.50],
+            ]),
+        ]);
+
+        self::assertFalse($out['success']);
+        self::assertSame('2fa_required', $out['code']);
+        self::assertSame(ApiloClient::message2faWall(), $out['message']);
+        self::assertSame(0, $this->panel->countRequests('POST', '/order/order/edit/'), 'ściana: zero zapisu');
+    }
+
+    public function testPricesParseFormWithoutCsrfFails(): void
+    {
+        $this->prefetch(self::rawFull());
+        $this->scriptEdit(
+            str_replace('name="order[_token]" value="csrf-items-xyz"', '', self::fixture('order-edit-items.html'))
+        );
+
+        $out = $this->handle(OrderUiOp::PRICES, [
+            'targets' => OrderUiRules::parsePriceTargets([
+                ['sku' => 'JMPJMP5', 'name' => 'Gitarzysta SSQ JMPJMP5', 'price' => 2799.50],
+            ]),
+        ]);
+
+        self::assertFalse($out['success']);
+        self::assertSame('parse_form_failed', $out['message']);
+        self::assertSame(0, $this->panel->countRequests('POST', '/order/order/edit/'), 'bez CSRF: zero zapisu');
+    }
+
+    public function testPricesSaveHttp500Fails(): void
+    {
+        $this->prefetch(self::rawFull());
+        $this->scriptEdit(self::fixture('order-edit-items.html'));
+        $this->panel->script('POST', '/order/order/edit/' . self::ORDER . '/', ['code' => 500, 'body' => '']);
+
+        $out = $this->handle(OrderUiOp::PRICES, [
+            'targets' => OrderUiRules::parsePriceTargets([
+                ['sku' => 'JMPJMP5', 'name' => 'Gitarzysta SSQ JMPJMP5', 'price' => 2799.50],
+            ]),
+        ]);
+
+        self::assertFalse($out['success']);
+        self::assertSame('save_http_500', $out['message']);
+        self::assertNull($out['verifiedVia'], 'brak zapisu = brak weryfikacji');
+        self::assertSame(1, $this->panel->countRequests('POST', '/order/order/edit/'), 'jeden POST, bez weryfikacji');
+    }
+
+    public function testPricesVerifyUnavailableAfterSave(): void
+    {
+        $this->prefetch(self::rawFull());
+        $this->scriptEdit(self::fixture('order-edit-items.html'));
+        $this->panel->script('POST', '/order/order/edit/' . self::ORDER . '/', ['code' => 200, 'body' => '']);
+        $this->prefetch([], 500); // weryfikacja REST pada po udanym zapisie
+
+        $out = $this->handle(OrderUiOp::PRICES, [
+            'targets' => OrderUiRules::parsePriceTargets([
+                ['sku' => 'JMPJMP5', 'name' => 'Gitarzysta SSQ JMPJMP5', 'price' => 2799.50],
+            ]),
+        ]);
+
+        self::assertFalse($out['success'], 'zapis bez potwierdzenia = nieudany');
+        self::assertSame('verify_unavailable', $out['message']);
+        self::assertNull($out['verifiedVia']);
+        self::assertSame('http_500', $out['verify_error']);
+    }
+
+    public function testRemoveUnconfirmedRowStillPresent(): void
+    {
+        $this->prefetch(self::rawFull());
+        $this->scriptEdit(self::fixture('order-edit-items.html'));
+        $this->panel->script('POST', '/order/order/edit/' . self::ORDER . '/', ['code' => 200, 'body' => '']);
+        $this->prefetch(self::rawFull()); // wiersz WCIĄŻ obecny po zapisie
+
+        $out = $this->handle(OrderUiOp::REMOVE, ['targets' => self::removeTargets()]);
+
+        self::assertFalse($out['success']);
+        self::assertSame('remove_unconfirmed', $out['code']);
+        self::assertSame('verify_unconfirmed:Gitarzysta SSQ JMPJMP5', $out['message']);
+        self::assertNull($out['verifiedVia']);
+    }
+
+    public function testPricesPrefetchInvalidJsonIsFailure(): void
+    {
+        // 2xx, ale ciało to nie JSON — nie mylimy z pustym zamówieniem
+        // (wtyczka: success = 2xx && is_array($data)).
+        $this->http->script(
+            'GET',
+            '/rest/api/orders/' . self::ORDER . '/',
+            200,
+            '<html>czytelne dla człowieka, nie dla json_decode</html>'
+        );
+
+        $out = $this->handle(OrderUiOp::PRICES, [
+            'targets' => OrderUiRules::parsePriceTargets([['sku' => 'A', 'name' => 'A', 'price' => 10]]),
+        ]);
+
+        self::assertFalse($out['success']);
+        self::assertSame('prefetch_failed', $out['code']);
+        self::assertCount(0, $this->panel->requests, 'bez czytelnego odczytu nie otwieramy sesji');
     }
 
     /* ======================= E. adres faktury ============================ */

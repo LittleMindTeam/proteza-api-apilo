@@ -55,7 +55,11 @@ final class OrderUiRules
                 'gross' => (float) $price,
             ];
             if (isset($row['qty'])) {
-                if (!is_numeric($row['qty']) || (float) $row['qty'] <= 0) {
+                // Ilość musi być liczbą całkowitą ≥ 1 — ułamki (np. 0.5)
+                // odrzucamy tu, zamiast cicho ucinać do 0: `(int)`-obcięcie
+                // przeszłoby walidację, a plan (qty=0) nigdy by jej nie
+                // pchnął — klient dostałby „sukces" bez zmiany ilości.
+                if (!is_numeric($row['qty']) || (float) $row['qty'] < 1) {
                     return null;
                 }
                 $item['qty'] = (int) $row['qty'];

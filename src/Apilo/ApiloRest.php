@@ -121,7 +121,15 @@ final class ApiloRest
         }
 
         $data = $res->json();
-        return self::out($code, '', '', $data ?? []);
+        $out  = self::out($code, '', '', $data ?? []);
+        // 2xx bez poprawnego JSON-a (null z `Response::json()`): NIE mylimy
+        // z pustą odpowiedzią — konsument prefetchu (fetchOrderRaw, wzór
+        // fetch_order_raw we wtyczce) mapuje to na nieudany odczyt, bo
+        // „200 bez danych" i „200 nieczytelne" to różne sytuacje.
+        if ($code >= 200 && $code < 300 && null === $data) {
+            $out['invalid_json'] = true;
+        }
+        return $out;
     }
 
     /** Normalizacja odpowiedzi transportu do jednej postaci (jak we wtyczce). */

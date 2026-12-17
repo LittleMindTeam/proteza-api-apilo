@@ -18,7 +18,7 @@ implementacją.
 
 > **Status: fazy A–D gotowe** — REST, mutacje REST, panel-flow zamówień
 > i panel-fallback statusu
-> (478 testów / 2046 asercji zielone; 17 testów integracyjnych MySQL
+> (484 testów / 2075 asercji zielone; 17 testów integracyjnych MySQL
 > pomijanych bez `PROTEZA_TEST_DSN`, z DSNem komplet).
 > Znane luki opisuje sekcja „Znane luki”.
 

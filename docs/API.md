@@ -185,6 +185,14 @@ Uwagi kontraktu:
 - **ceny**: format kwot niemiecki (`2799,50`); netto przeliczane tylko
   gdy pole netto było wypełnione; `qty` wpisywane wyłącznie przy fladze
   `qtyModified`, przed kontrolą ceny; tolerancja `0.005`;
+- walidator `qty` wymaga liczby całkowitej ≥ 1 — ułamek (`0.5`, `0`)
+  to 422 `invalid_items`, **nie** ciche ucięcie do 0 (inaczej plan
+  z `qty=0` nigdy nie pchałby ilości, a klient dostałby „sukces"
+  bez zmiany);
+- prefetch/weryfikacja czytają przez REST: odpowiedź 2xx **bez
+  czytelnego JSON-a liczy się jako nieudany odczyt** (`prefetch_failed`,
+  `verify_unavailable`) — nie mylimy jej z pustym zamówieniem (jak
+  `fetch_order_raw` we wtyczce);
 - **dodawanie**: `productId` ze szukajki panelu w sesji
   (`/warehouse/product/search/?q=…`), fallback = powiązanie z innego
   wiersza zamówienia; stawka VAT musi istnieć w formularzu;
@@ -208,8 +216,10 @@ Uwagi kontraktu:
 `edit_missing_items`, `parse_form_failed`, `save_http_{code}`,
 `save_not_confirmed`, `verify_unavailable`, `verify_unconfirmed:{…}`,
 `remove_unconfirmed`, `not_configured`, `inline_budget_exceeded`,
-`2fa_required` (ściana 2FA / zamknięta bramka = job `failed` z
-`code: "2fa_required"`).
+`relogin_failed`, `agent_failed`, `cookie_temp_failed` (z warstwy
+sesji panelu), `2fa_required` (ściana 2FA / zamknięta bramka = job
+`failed` z `code: "2fa_required"`; jej `message` to pełne zdanie
+z `ApiloClient::message2faWall()`, nie kod).
 
 #### `POST /orders/{id}/status` — panel fallback (faza D)
 

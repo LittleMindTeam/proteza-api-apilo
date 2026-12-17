@@ -28,8 +28,10 @@ use Psr\Log\NullLogger;
  *  - `Credentials::resolve()` → `ApiloClient::isConfigured()`/`credentials()`;
  *  - `Log::push` → PSR-3 LoggerInterface;
  *  - prefetch/weryfikacja przez `ApiloRest` (seam `$refresher` obsługuje
- *    refresh 401/403); odpowiedź 200 bez JSON-a nie jest rozróżnialna
- *    (`data ?? []`), więc traktowana jak sukces z pustym zamówieniem;
+ *    refresh 401/403); 2xx bez czytelnego JSON-a sygnalizowane jest
+ *    flagą `invalid_json` i mapowane w `fetchOrderRaw` na
+ *    `success=false, message=invalid_json` → `prefetch_failed` (jak
+ *    `fetch_order_raw` we wtyczce — „200 bez danych" ≠ „200 nieczytelne");
  *  - `Deadline::exhausted(15)` → jedyny próg repozytorium (`Deadline::exhausted()`).
  *
  * Kody kontraktu (docs/API.md): `not_configured`, `inline_budget_exceeded`
@@ -1042,11 +1044,17 @@ final class OrderUiOp
     private function fetchOrderRaw(string $orderId): array
     {
         $res  = $this->rest->request('GET', '/rest/api/orders/' . rawurlencode($orderId) . '/');
-        $ok   = !empty($res['success']);
         $msg  = (string) ($res['message'] ?? '');
         if ('transport_failed' === $msg) {
             $msg = 'transport_error'; // stabilny kod z kontraktu (jak PaymentTypeOp)
         }
+        // 2xx bez czytelnego JSON-a = nieudany odczyt (jak we wtyczce:
+        // success = 2xx && is_array($data)) — inaczej puste `data`
+        // wyglądałoby jak puste zamówienie i planowałoby mutacje.
+        if (!empty($res['invalid_json'])) {
+            return ['success' => false, 'raw' => [], 'message' => 'invalid_json'];
+        }
+        $ok = !empty($res['success']);
         return [
             'success' => $ok,
             'raw'     => $ok && is_array($res['data'] ?? null) ? $res['data'] : [],
