@@ -255,6 +255,13 @@ final class RestRoutesHttpTest extends TestCase
         self::assertSame(422, $status, 'id z kropkami nie przechodzi L9');
         self::assertSame('invalid_order_id', $body['error']['code']);
 
+        // Złe id + zły payload → BŁĄD ID: ta trasa waliduje id pierwsze
+        // (odwrotnie niż cztery trasy panel-flow) — lock na porządku
+        // obiecanym w docs/API.md.
+        [$status, $body] = $this->h->request('POST', '/orders/../status', $this->h->authed(['json' => []]));
+        self::assertSame(422, $status);
+        self::assertSame('invalid_order_id', $body['error']['code'], 'id przed payloadem');
+
         self::assertCount(0, $this->http->requests);
     }
 

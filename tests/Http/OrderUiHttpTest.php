@@ -966,7 +966,12 @@ final class OrderUiHttpTest extends TestCase
             '/orders/' . rawurlencode('../etc/passwd') . '/prices',
             $this->h->authed(['json' => ['items' => [['sku' => 'A', 'price' => 1]]]])
         );
-        self::assertContains($status, [404, 422], 'ścieżka nie trafia do handlera');
+        // 404 z przyczyny deterministycznej (nie przypadek): Slim dekoduje
+        // surowy URI (RouteResolver: rawurldecode) ZANIM dopasowuje trasę,
+        // więc `..%2Fetc%2Fpasswd` robi się `../etc/passwd` = dodatkowe
+        // segmenty ścieżki → brak dopasowania, żądanie nigdy nie dochodzi
+        // do handlera (a tam walidacja id zwróciłaby 422).
+        self::assertSame(404, $status, 'ścieżka nie trafia do handlera');
 
         // Poprawne id przechodzi walidację (kończy się dopiero 422 na payloadzie).
         [$status, $body] = $this->h->request(
@@ -978,6 +983,31 @@ final class OrderUiHttpTest extends TestCase
         self::assertSame('invalid_items', $body['error']['code'] ?? '', 'nie invalid_order_id');
 
         self::assertSame(0, array_sum($this->h->jobs->stateCounts()), 'walidacja id przed koleijką');
+    }
+
+    /**
+     * Kolejność walidacji 1:1 z kontraktem wtyczki: payload jest parsowany
+     * PRZED walidacją id, więc złe id + zły payload zgłasza błąd payloadu.
+     */
+    public function testPayloadValidationPrecedesOrderIdValidation(): void
+    {
+        foreach ([
+            ['prices', 'invalid_items'],
+            ['items', 'invalid_items'],
+            ['items:remove', 'invalid_targets'],
+            ['invoice-address', 'invalid_addr'],
+        ] as [$route, $code]) {
+            [$status, $body] = $this->h->request(
+                'POST',
+                '/orders/' . str_repeat('a', 40) . '/' . $route, // złe id w jednym segmencie (za długie)
+                $this->h->authed(['json' => ['items' => 'nie-lista']])
+            );
+            self::assertSame(422, $status, $route);
+            self::assertSame($code, $body['error']['code'] ?? '', $route . ': payload przed id');
+        }
+        self::assertCount(0, $this->http->requests, 'walidacja przed REST');
+        self::assertCount(0, $this->panel->requests, 'walidacja przed panelem');
+        self::assertSame(0, array_sum($this->h->jobs->stateCounts()));
     }
 
     public function testDeadlineGuardReturnsRetryableWithoutAnyRequest(): void

@@ -894,11 +894,10 @@ final class App
     private static function orderPrices(Ctx $ctx): callable
     {
         return function (ServerRequestInterface $request, ResponseInterface $response, array $args) use ($ctx): ResponseInterface {
-            $orderId = trim((string) ($args['id'] ?? ''));
-            if (!self::validOrderId($orderId)) {
-                throw HttpError::of('invalid_order_id', 'Id zamówienia: 1-32 znaki ze zbioru [A-Za-z0-9._-].', 422);
-            }
-
+            // Payload PRZED id — 1:1 z kontraktem wtyczki: tam handler
+            // parsuje body, a format id z trasy waliduje dopiero
+            // `dispatch_op` (w portcie robimy to w tym samym miejscu —
+            // tu, po payloadzie). Złe id + zły payload → błąd payloadu.
             $body    = (array) $request->getParsedBody();
             $targets = OrderUiRules::parsePriceTargets($body['items'] ?? null);
             if (null === $targets) {
@@ -907,6 +906,11 @@ final class App
                     'Pole "items" musi być niepustą listą pozycji: {sku|name, price (liczba >= 0), qty?}.',
                     422
                 );
+            }
+
+            $orderId = trim((string) ($args['id'] ?? ''));
+            if (!self::validOrderId($orderId)) {
+                throw HttpError::of('invalid_order_id', 'Id zamówienia: 1-32 znaki ze zbioru [A-Za-z0-9._-].', 422);
             }
 
             $flags      = self::dispatchFlags($request, $body);
@@ -929,11 +933,7 @@ final class App
     private static function orderItems(Ctx $ctx): callable
     {
         return function (ServerRequestInterface $request, ResponseInterface $response, array $args) use ($ctx): ResponseInterface {
-            $orderId = trim((string) ($args['id'] ?? ''));
-            if (!self::validOrderId($orderId)) {
-                throw HttpError::of('invalid_order_id', 'Id zamówienia: 1-32 znaki ze zbioru [A-Za-z0-9._-].', 422);
-            }
-
+            // Payload PRZED id — 1:1 z kontraktem wtyczki (patrz orderPrices).
             $body  = (array) $request->getParsedBody();
             $items = OrderUiRules::parseAddItems($body['items'] ?? null);
             if (null === $items) {
@@ -942,6 +942,11 @@ final class App
                     'Pole "items" musi być niepustą listą pozycji: {sku|name, price (liczba >= 0), qty? (>= 1)}.',
                     422
                 );
+            }
+
+            $orderId = trim((string) ($args['id'] ?? ''));
+            if (!self::validOrderId($orderId)) {
+                throw HttpError::of('invalid_order_id', 'Id zamówienia: 1-32 znaki ze zbioru [A-Za-z0-9._-].', 422);
             }
 
             $flags      = self::dispatchFlags($request, $body);
@@ -964,11 +969,7 @@ final class App
     private static function orderItemsRemove(Ctx $ctx): callable
     {
         return function (ServerRequestInterface $request, ResponseInterface $response, array $args) use ($ctx): ResponseInterface {
-            $orderId = trim((string) ($args['id'] ?? ''));
-            if (!self::validOrderId($orderId)) {
-                throw HttpError::of('invalid_order_id', 'Id zamówienia: 1-32 znaki ze zbioru [A-Za-z0-9._-].', 422);
-            }
-
+            // Payload PRZED id — 1:1 z kontraktem wtyczki (patrz orderPrices).
             $body    = (array) $request->getParsedBody();
             $targets = OrderUiRules::parseRemoveTargets($body['targets'] ?? null);
             if (null === $targets) {
@@ -977,6 +978,11 @@ final class App
                     'Pole "targets" musi być niepustą listą celów: {sku|name, index?}.',
                     422
                 );
+            }
+
+            $orderId = trim((string) ($args['id'] ?? ''));
+            if (!self::validOrderId($orderId)) {
+                throw HttpError::of('invalid_order_id', 'Id zamówienia: 1-32 znaki ze zbioru [A-Za-z0-9._-].', 422);
             }
 
             $flags      = self::dispatchFlags($request, $body);
@@ -1001,11 +1007,7 @@ final class App
     private static function orderInvoiceAddress(Ctx $ctx): callable
     {
         return function (ServerRequestInterface $request, ResponseInterface $response, array $args) use ($ctx): ResponseInterface {
-            $orderId = trim((string) ($args['id'] ?? ''));
-            if (!self::validOrderId($orderId)) {
-                throw HttpError::of('invalid_order_id', 'Id zamówienia: 1-32 znaki ze zbioru [A-Za-z0-9._-].', 422);
-            }
-
+            // Payload PRZED id — 1:1 z kontraktem wtyczki (patrz orderPrices).
             $body = (array) $request->getParsedBody();
             $raw  = $body['addr'] ?? null;
             if (null === $raw && isset($body['address'])) {
@@ -1018,6 +1020,11 @@ final class App
                     'Pole "addr" musi być niepustym obiektem z rozpoznawanych kluczy: ' . implode(', ', OrderUiRules::invoiceAddrKeys()) . '.',
                     422
                 );
+            }
+
+            $orderId = trim((string) ($args['id'] ?? ''));
+            if (!self::validOrderId($orderId)) {
+                throw HttpError::of('invalid_order_id', 'Id zamówienia: 1-32 znaki ze zbioru [A-Za-z0-9._-].', 422);
             }
 
             $flags      = self::dispatchFlags($request, $body);

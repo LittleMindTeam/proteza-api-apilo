@@ -273,6 +273,33 @@ final class JobRunnerTest extends TestCase
         self::assertSame('failed', $state2['state']);
     }
 
+    /**
+     * `verify_unavailable`: zapis OK, budżet skończył się przed weryfikacją
+     * REST — mutacja jest zastosowana, więc powtórka (already_in_sync) jest
+     * bezpieczna; bez tego needle job padałby na stałe.
+     */
+    public function testExhaustedDeadlineRetriesVerifyUnavailable(): void
+    {
+        $id = $this->queued();
+        $this->runner->register('payment-type', fn (): array => [
+            'success' => false, 'retryable' => false, 'message' => 'verify_unavailable',
+        ]);
+
+        Deadline::set(0);
+        $state = $this->runner->run($id);
+        Deadline::clear();
+
+        self::assertSame('queued', $state['state'], 'verify bez budżetu = retry, nie failed');
+
+        // kontrast: bez wyczerpania budżetu (inna przyczyna braku weryfikacji)
+        // ten sam message zostaje trwały — needle działa tylko pod exhausted()
+        $id2 = $this->queued('payment-type2');
+        $this->runner->register('payment-type2', fn (): array => [
+            'success' => false, 'retryable' => false, 'message' => 'verify_unavailable',
+        ]);
+        self::assertSame('failed', $this->runner->run($id2)['state']);
+    }
+
     /** Wyjątek handlera nie rozwala procesu — zadanie trafia do retry. */
     public function testHandlerExceptionIsCaughtAndRetried(): void
     {

@@ -32,18 +32,34 @@ use Psr\Log\NullLogger;
  *    flagą `invalid_json` i mapowane w `fetchOrderRaw` na
  *    `success=false, message=invalid_json` → `prefetch_failed` (jak
  *    `fetch_order_raw` we wtyczce — „200 bez danych" ≠ „200 nieczytelne");
- *  - `Deadline::exhausted(15)` → jedyny próg repozytorium (`Deadline::exhausted()`).
+ *  - guard budżetu to `Deadline::exhausted()` = `remaining() <= min`
+ *    z progiem `SLACK_S` (2 s), gdy wtyczka miała
+ *    `exhausted(MIN_OP_BUDGET_S = 15)`. Port startuje flow przy każdym
+ *    zapasie ≥ ~2 s; w oknie 2–15 s (strefa divergencji) port może
+ *    przejść **sukcesem** albo skończyć się innym błędem transportowym
+ *    (`prefetch_failed`, `edit_get_failed`, `save_http_{code}` —
+ *    następnie retry), podczas gdy wtyczka już na starcie zwracała
+ *    `inline_budget_exceeded`.
  *
- * Kody kontraktu (docs/API.md): `not_configured`, `inline_budget_exceeded`
- * (retryable), `prefetch_failed`, `missing_position:{name}`,
- * `already_in_sync`, `edit_get_failed`, `edit_missing_items`,
- * `parse_form_failed`, `no_position_match:{name}`, `product_not_found:{SKU}`,
- * `product_type_invalid:{SKU}`, `tax_option_missing:{tax}`,
- * `already_present`, `already_paid`, `ambiguous:{name}`,
- * `service_not_removable`, `already_absent`, `cannot_remove_last_item`,
- * `save_http_{code}`, `save_not_confirmed`, `updated`, `added`, `removed`,
- * `already_set_in_form`, `dry_run_ok`, `verify_unavailable`,
- * `verify_unconfirmed:{…}`, `remove_unconfirmed`, `2fa_required`.
+ * Kody kontraktu (docs/API.md) — pole `code` w wyniku joba:
+ * `inline_budget_exceeded` (retryable), `prefetch_failed`,
+ * `missing_position`, `no_position_match`, `product_not_found`,
+ * `tax_option_missing`, `already_paid`, `invalid_item`,
+ * `cannot_remove_last_item`, `remove_unconfirmed`, `2fa_required`,
+ * `not_configured` (TYLKO `items`). `items:remove` startuje z pustym
+ * `code = ''` (zwykły stan, nie identyfikator błędu).
+ *
+ * Wiadomości (`message`) bez własnego kodu — czytane przez klienta
+ * z GET /jobs: `not_configured` (prices/remove/invoice — świadomie bez
+ * code, patrz niżej), `already_in_sync`, `already_present`,
+ * `already_absent`, `already_set_in_form`, `dry_run_ok`,
+ * `edit_get_failed`, `edit_missing_items`, `parse_form_failed`,
+ * `agent_failed`, `save_http_{code}`, `save_not_confirmed`,
+ * `verify_unavailable`, `verify_unconfirmed:{…}`,
+ * `updated`/`added`/`removed`, `relogin_failed`. Przy code
+ * `product_not_found` message bywa też `product_type_invalid:{SKU}`;
+ * przy code `invalid_item` — `ambiguous:{name}` albo
+ * `service_not_removable`.
  *
  * Kształt `not_configured` jest świadomie nierówny (jak we wtyczce):
  * `prices`/`remove`/`invoice` ustawiają TYLKO `message`, `items` ustawia
@@ -144,28 +160,16 @@ final class OrderUiOp
         $out     = $this->baseOut($dryRun, ['updated' => false, 'pending' => 0]);
 
         if ('' === $orderId || [] === $targets || !$this->client->isConfigured()) {
-            // Jak we wtyczce: TYLKO message (bez code) — bez code JobRunner
-            // nie zachowuje wyniku, klient czyta error z GET /jobs.
-            $out['message'] = 'not_configured';
-            $this->logger->error('prices: brak konfiguracji', ['order' => $orderId, 'step' => 'guard']);
-            return $out;
+            return $this->notConfigured($out, 'prices', $orderId, withCode: false);
         }
         if (Deadline::exhausted()) {
-            $out['code']      = 'inline_budget_exceeded';
-            $out['message']   = 'inline_budget_exceeded';
-            $out['retryable'] = true;
-            return $out;
+            return $this->budgetExceeded($out);
         }
 
         // REST-first: co faktycznie wymaga zmiany — bez logowania do panelu.
         $current = $this->fetchOrderRaw($orderId);
-        if (empty($current['success'])) {
-            $out['code']    = 'prefetch_failed';
-            $out['message'] = 'prefetch_failed';
-            $this->logger->error('prices: prefetch REST nieudany', [
-                'order' => $orderId, 'step' => 'prefetch', 'err' => $current['message'],
-            ]);
-            return $out;
+        if (null !== ($failed = $this->prefetchOrFail($current, 'prices', $orderId, $out))) {
+            return $failed;
         }
 
         $pending = [];
@@ -201,13 +205,7 @@ final class OrderUiOp
         $result = $this->client->withSession(
             fn (ApiloClient $client): array => $this->pricesFlow($client, $orderId, $pending, $dryRun, $base)
         );
-
-        if (!is_array($result) || !array_key_exists('success', $result)) {
-            // withSession sygnalizuje tylko brak cookie (reszta to wynik flow).
-            $out['message'] = is_array($result) ? (string) ($result['message'] ?? 'agent_failed') : 'agent_failed';
-            return $out;
-        }
-        return $result;
+        return $this->sessionResult($result, $out);
     }
 
     /** Przepływ cen W sesji: GET formularza → dopasowanie → [dry_run stop] → POST → weryfikacja REST. */
@@ -215,39 +213,12 @@ final class OrderUiOp
     {
         $out = $this->baseOut($dryRun, ['updated' => false, 'pending' => count($pending)]);
 
-        $editUrl = $this->editUrl($base, $orderId);
-        $page    = $client->fetchPageWithRellogin($editUrl);
-        $body    = (string) $page['body'];
-
-        if (200 !== (int) $page['code'] || '' === $body) {
-            $out['message'] = $this->sessionMessage($page, 'edit_get_failed');
-            if ('' !== (string) ($page['gate'] ?? '')) {
-                $out['code'] = '2fa_required'; // bramka zamknięta — brak logowania
-            }
-            $this->logger->error('prices: GET edycji nieudany', [
-                'order' => $orderId, 'step' => 'edit_get', 'code' => (int) $page['code'],
-            ]);
-            return $out;
+        $open = $this->openEditForm($client, 'prices', $orderId, $base, $out);
+        if (!$open['ok']) {
+            return $open['out'];
         }
-        if (false === stripos($body, 'orderItems')) {
-            $out['message'] = $this->sessionMessage($page, 'edit_missing_items');
-            if (ApiloClient::looksLike2faPage($body, (string) $page['redirect']) || '' !== (string) ($page['gate'] ?? '')) {
-                $out['code'] = '2fa_required'; // ściana 2FA albo zamknięta bramka
-            }
-            $this->logger->error('prices: brak kolekcji w formularzu', [
-                'order' => $orderId, 'step' => 'edit_missing_items',
-            ]);
-            return $out;
-        }
-
-        $fields = PanelForm::extractOrderFormFields($body);
-        if ([] === $fields || !array_key_exists('order[_token]', $fields)) {
-            $out['message'] = 'parse_form_failed';
-            $this->logger->error('prices: parsowanie formularza nieudane', [
-                'order' => $orderId, 'step' => 'parse_form',
-            ]);
-            return $out;
-        }
+        $editUrl = $open['url'];
+        $fields  = $open['fields'];
 
         $formItems = PanelForm::extractFormItems($fields);
         $match     = OrderUiRules::matchItems($formItems, $pending);
@@ -389,28 +360,17 @@ final class OrderUiOp
         $out     = $this->baseOut($dryRun, ['added' => 0]);
 
         if ('' === $orderId || [] === $items || !$this->client->isConfigured()) {
-            // Jak we wtyczce: tutaj code+message (inaczej niż w prices/remove).
-            $out['code']    = 'not_configured';
-            $out['message'] = 'not_configured';
-            $this->logger->error('items: brak konfiguracji', ['order' => $orderId, 'step' => 'guard']);
-            return $out;
+            // Tutaj code+message (inaczej niż w prices/remove/invoice).
+            return $this->notConfigured($out, 'items', $orderId, withCode: true);
         }
         if (Deadline::exhausted()) {
-            $out['code']      = 'inline_budget_exceeded';
-            $out['message']   = 'inline_budget_exceeded';
-            $out['retryable'] = true;
-            return $out;
+            return $this->budgetExceeded($out);
         }
 
         // Świeży odczyt REST = punkt odniesienia dla decyzji „dodaj czy już jest".
         $current = $this->fetchOrderRaw($orderId);
-        if (empty($current['success'])) {
-            $out['code']    = 'prefetch_failed';
-            $out['message'] = 'prefetch_failed';
-            $this->logger->error('items: prefetch REST nieudany', [
-                'order' => $orderId, 'step' => 'prefetch', 'err' => $current['message'],
-            ]);
-            return $out;
+        if (null !== ($failed = $this->prefetchOrFail($current, 'items', $orderId, $out))) {
+            return $failed;
         }
 
         $missingIdx = OrderUiRules::uncoveredAddedItems($current['raw'], $items);
@@ -437,12 +397,7 @@ final class OrderUiOp
                 $client, $orderId, $plan, $items, $missingIdx, $dryRun, $base, $current['raw']
             )
         );
-
-        if (!is_array($result) || !array_key_exists('success', $result)) {
-            $out['message'] = is_array($result) ? (string) ($result['message'] ?? 'agent_failed') : 'agent_failed';
-            return $out;
-        }
-        return $result;
+        return $this->sessionResult($result, $out);
     }
 
     /** Przepływ dopisywania wierszy W sesji. */
@@ -458,39 +413,13 @@ final class OrderUiOp
     ): array {
         $out = $this->baseOut($dryRun, ['added' => 0]);
 
-        $editUrl = $this->editUrl($base, $orderId);
-        $page    = $client->fetchPageWithRellogin($editUrl);
-        $body    = (string) $page['body'];
-
-        if (200 !== (int) $page['code'] || '' === $body) {
-            $out['message'] = $this->sessionMessage($page, 'edit_get_failed');
-            if ('' !== (string) ($page['gate'] ?? '')) {
-                $out['code'] = '2fa_required';
-            }
-            $this->logger->error('items: GET edycji nieudany', [
-                'order' => $orderId, 'step' => 'edit_get', 'code' => (int) $page['code'],
-            ]);
-            return $out;
+        $open = $this->openEditForm($client, 'items', $orderId, $base, $out);
+        if (!$open['ok']) {
+            return $open['out'];
         }
-        if (false === stripos($body, 'orderItems')) {
-            $out['message'] = $this->sessionMessage($page, 'edit_missing_items');
-            if (ApiloClient::looksLike2faPage($body, (string) $page['redirect']) || '' !== (string) ($page['gate'] ?? '')) {
-                $out['code'] = '2fa_required';
-            }
-            $this->logger->error('items: brak kolekcji w formularzu', [
-                'order' => $orderId, 'step' => 'edit_missing_items',
-            ]);
-            return $out;
-        }
-
-        $fields = PanelForm::extractOrderFormFields($body);
-        if ([] === $fields || !array_key_exists('order[_token]', $fields)) {
-            $out['message'] = 'parse_form_failed';
-            $this->logger->error('items: parsowanie formularza nieudane', [
-                'order' => $orderId, 'step' => 'parse_form',
-            ]);
-            return $out;
-        }
+        $editUrl = $open['url'];
+        $body    = $open['body'];
+        $fields  = $open['fields'];
 
         $taxOptions = PanelForm::formTaxOptions($body);
         $nextIdx    = 0;
@@ -500,6 +429,12 @@ final class OrderUiOp
 
         $rows  = [];
         $added = 0;
+        // Memoizacja w obrębie flowu: ten sam SKU w planie = jedno
+        // wyszukanie panelu zamiast strzału na każdy wiersz (N+1).
+        // `isset` (nie `array_key_exists`): CACHE'UJEMY TYLKO SUKCES —
+        // null z transientnego błędu panelu (HTTP 500 / nie-JSON) ma
+        // zostać przeszukany przy kolejnym wierszu, jak przed memoizacją.
+        $prodCache = [];
         foreach ($plan as $target) {
             $sku   = OrderUiRules::normSku((string) ($target['sku'] ?? ''));
             $qty   = max(1, (int) round((float) ($target['qty'] ?? 1)));
@@ -508,7 +443,10 @@ final class OrderUiOp
 
             // productId: najpierw szukajka panelu (w sesji logowania), potem
             // powiązanie z innego wiersza tego zamówienia.
-            $prod = $this->findPanelProduct($client, $base, $sku);
+            if (!isset($prodCache[$sku])) {
+                $prodCache[$sku] = $this->findPanelProduct($client, $base, $sku);
+            }
+            $prod = $prodCache[$sku];
             if (null === $prod) {
                 $prod = OrderUiRules::productRefFromRaw($orderRaw, $sku);
             }
@@ -638,30 +576,21 @@ final class OrderUiOp
         $out = $this->baseOut($dryRun, ['removed' => 0, 'code' => '']);
 
         if ('' === $orderId || [] === $targets || !$this->client->isConfigured()) {
-            $out['message'] = 'not_configured';
-            $this->logger->error('remove: brak konfiguracji', ['order' => $orderId, 'step' => 'guard']);
-            return $out;
+            return $this->notConfigured($out, 'remove', $orderId, withCode: false);
         }
         if (Deadline::exhausted()) {
-            $out['code']      = 'inline_budget_exceeded';
-            $out['message']   = 'inline_budget_exceeded';
-            $out['retryable'] = true;
-            return $out;
+            return $this->budgetExceeded($out);
         }
 
         $current = $this->fetchOrderRaw($orderId);
-        if (empty($current['success'])) {
-            $out['code']    = 'prefetch_failed';
-            $out['message'] = 'prefetch_failed';
-            $this->logger->error('remove: prefetch REST nieudany', [
-                'order' => $orderId, 'step' => 'prefetch', 'err' => $current['message'],
-            ]);
-            return $out;
+        if (null !== ($failed = $this->prefetchOrFail($current, 'remove', $orderId, $out))) {
+            return $failed;
         }
 
         $plan = OrderUiRules::removalPlan($current['raw'], $targets);
-        // Świeży odczyt pod muteksem: jeśli zamówienie opłaciło się w oknie
-        // między bramką a lockiem, usunięcia muszą zejść na „brak pushu".
+        // Opłacenie sprawdzane na tym samym prefetchu (żadnego locka tu nie
+        // ma — między odczytem a POST-em panelu stan zdąży się zmienić,
+        // dlatego weryfikacja po zapisie jest obowiązkowa).
         if (2 === (int) ($current['raw']['paymentStatus'] ?? 0)) {
             $out['code']    = 'already_paid';
             $out['message'] = 'already_paid';
@@ -715,12 +644,7 @@ final class OrderUiOp
         $result = $this->client->withSession(
             fn (ApiloClient $client): array => $this->removeFlow($client, $orderId, $plan, $targets, $dryRun, $base)
         );
-
-        if (!is_array($result) || !array_key_exists('success', $result)) {
-            $out['message'] = is_array($result) ? (string) ($result['message'] ?? 'agent_failed') : 'agent_failed';
-            return $out;
-        }
-        return $result;
+        return $this->sessionResult($result, $out);
     }
 
     /** Przepływ kasowania wierszy W sesji (POST CAŁEGO formularza bez pól wiersza). */
@@ -738,39 +662,12 @@ final class OrderUiOp
             'absent'  => (int) $plan['absent'],
         ]);
 
-        $editUrl = $this->editUrl($base, $orderId);
-        $page    = $client->fetchPageWithRellogin($editUrl);
-        $body    = (string) $page['body'];
-
-        if (200 !== (int) $page['code'] || '' === $body) {
-            $out['message'] = $this->sessionMessage($page, 'edit_get_failed');
-            if ('' !== (string) ($page['gate'] ?? '')) {
-                $out['code'] = '2fa_required';
-            }
-            $this->logger->error('remove: GET edycji nieudany', [
-                'order' => $orderId, 'step' => 'edit_get', 'code' => (int) $page['code'],
-            ]);
-            return $out;
+        $open = $this->openEditForm($client, 'remove', $orderId, $base, $out);
+        if (!$open['ok']) {
+            return $open['out'];
         }
-        if (false === stripos($body, 'orderItems')) {
-            $out['message'] = $this->sessionMessage($page, 'edit_missing_items');
-            if (ApiloClient::looksLike2faPage($body, (string) $page['redirect']) || '' !== (string) ($page['gate'] ?? '')) {
-                $out['code'] = '2fa_required';
-            }
-            $this->logger->error('remove: brak kolekcji w formularzu', [
-                'order' => $orderId, 'step' => 'edit_missing_items',
-            ]);
-            return $out;
-        }
-
-        $fields = PanelForm::extractOrderFormFields($body);
-        if ([] === $fields || !array_key_exists('order[_token]', $fields)) {
-            $out['message'] = 'parse_form_failed';
-            $this->logger->error('remove: parsowanie formularza nieudane', [
-                'order' => $orderId, 'step' => 'parse_form',
-            ]);
-            return $out;
-        }
+        $editUrl = $open['url'];
+        $fields  = $open['fields'];
 
         $formItems = PanelForm::extractFormItems($fields);
         $match     = OrderUiRules::formRowsForRemoval($formItems, $plan['remove']);
@@ -881,27 +778,17 @@ final class OrderUiOp
         $out     = $this->baseOut($dryRun, ['updated' => false]);
 
         if ('' === $orderId || [] === $addr || !$this->client->isConfigured()) {
-            $out['message'] = 'not_configured';
-            $this->logger->error('invoice: brak konfiguracji', ['order' => $orderId, 'step' => 'guard']);
-            return $out;
+            return $this->notConfigured($out, 'invoice', $orderId, withCode: false);
         }
         if (Deadline::exhausted()) {
-            $out['code']      = 'inline_budget_exceeded';
-            $out['message']   = 'inline_budget_exceeded';
-            $out['retryable'] = true;
-            return $out;
+            return $this->budgetExceeded($out);
         }
 
         $base   = $this->client->credentials()['base'];
         $result = $this->client->withSession(
             fn (ApiloClient $client): array => $this->invoiceFlow($client, $orderId, $addr, $dryRun, $base)
         );
-
-        if (!is_array($result) || !array_key_exists('success', $result)) {
-            $out['message'] = is_array($result) ? (string) ($result['message'] ?? 'agent_failed') : 'agent_failed';
-            return $out;
-        }
-        return $result;
+        return $this->sessionResult($result, $out);
     }
 
     /** Przepływ danych nabywcy W sesji: GET → porównanie → [dry stop] → POST → redirect + weryfikacja formularza. */
@@ -909,37 +796,12 @@ final class OrderUiOp
     {
         $out = $this->baseOut($dryRun, ['updated' => false]);
 
-        $editUrl = $this->editUrl($base, $orderId);
-        $page    = $client->fetchPageWithRellogin($editUrl);
-        $body    = (string) $page['body'];
-
-        if (200 !== (int) $page['code'] || '' === $body) {
-            $out['message'] = $this->sessionMessage($page, 'edit_get_failed');
-            if ('' !== (string) ($page['gate'] ?? '')) {
-                $out['code'] = '2fa_required';
-            }
-            $this->logger->error('invoice: GET edycji nieudany', [
-                'order' => $orderId, 'step' => 'edit_get', 'code' => (int) $page['code'],
-            ]);
-            return $out;
+        $open = $this->openEditForm($client, 'invoice', $orderId, $base, $out, requireItems: false);
+        if (!$open['ok']) {
+            return $open['out'];
         }
-        // Detekcja 2FA osobną ścieżką (tu NIE ma strażnika orderItems).
-        if (ApiloClient::looksLike2faPage($body, (string) $page['redirect']) || '' !== (string) ($page['gate'] ?? '')) {
-            $out['code']    = '2fa_required';
-            $out['message'] = '' !== (string) ($page['gate'] ?? '')
-                ? $this->sessionMessage($page, 'edit_get_failed')
-                : ApiloClient::message2faWall();
-            return $out;
-        }
-
-        $fields = PanelForm::extractOrderFormFields($body);
-        if ([] === $fields || !array_key_exists('order[_token]', $fields)) {
-            $out['message'] = 'parse_form_failed';
-            $this->logger->error('invoice: parsowanie formularza nieudane', [
-                'order' => $orderId, 'step' => 'parse_form',
-            ]);
-            return $out;
-        }
+        $editUrl = $open['url'];
+        $fields  = $open['fields'];
 
         $target = OrderUiRules::invoiceTargetFields($addr);
 
@@ -1036,6 +898,72 @@ final class OrderUiOp
      * ================================================================== */
 
     /**
+     * Guard konfiguracji: puste id/payload albo brak panelu.
+     * Asymetria kontratu (jak we wtyczce): `$withCode = true` tylko dla
+     * `items` — bez `code` JobRunner nie zachowuje wyniku joba, więc
+     * prices/remove/invoice czytają `not_configured` z GET /jobs.
+     */
+    private function notConfigured(array $out, string $op, string $orderId, bool $withCode): array
+    {
+        if ($withCode) {
+            $out['code'] = 'not_configured';
+        }
+        $out['message'] = 'not_configured';
+        $this->logger->error($op . ': brak konfiguracji', ['order' => $orderId, 'step' => 'guard']);
+        return $out;
+    }
+
+    /**
+     * Wyczerpany budżet inline. `Deadline::exhausted()` =
+     * `remaining() <= SLACK_S`, czyli nie więcej niż 2 s do końca —
+     * nie mylić z progiem 15 s (`MIN_OP_BUDGET_S`), którego używa
+     * wtyczka (patrz docblock klasy).
+     */
+    private function budgetExceeded(array $out): array
+    {
+        $out['code']      = 'inline_budget_exceeded';
+        $out['message']   = 'inline_budget_exceeded';
+        $out['retryable'] = true;
+        return $out;
+    }
+
+    /**
+     * Prefetch REST: `null` = sukces (czytaj `$current` u wywołującego),
+     * tablica = gotowy wynik `prefetch_failed` do zwrócenia.
+     */
+    private function prefetchOrFail(array $current, string $op, string $orderId, array $out): ?array
+    {
+        if (!empty($current['success'])) {
+            return null;
+        }
+        $out['code']    = 'prefetch_failed';
+        $out['message'] = 'prefetch_failed';
+        $this->logger->error($op . ': prefetch REST nieudany', [
+            'order' => $orderId, 'step' => 'prefetch', 'err' => $current['message'],
+        ]);
+        return $out;
+    }
+
+    /**
+     * Wynik `withSession`: zwraca tablicę flow albo `$out` z strechem
+     * błędu — `withSession` sygnalizuje tylko brak cookie (reszta to
+     * wynik flow, która sama pilnuje envelope'u `success`).
+     *
+     * Gałąź `agent_failed` jest czysto defensywna: `withSession`
+     * deklaruje `array`, a każda gałąź flow startuje od `baseOut()`
+     * (zawsze z `success`) — zabezpieczenie na wypadek rozjazdu
+     * sygnatur, nie realna ścieżka.
+     */
+    private function sessionResult(mixed $result, array $out): array
+    {
+        if (is_array($result) && array_key_exists('success', $result)) {
+            return $result;
+        }
+        $out['message'] = is_array($result) ? (string) ($result['message'] ?? 'agent_failed') : 'agent_failed';
+        return $out;
+    }
+
+    /**
      * Odczyt REST zamówienia (prefetch / weryfikacja) — port `fetch_order_raw`
      * przez ApiloRest (refresh 401/403 obsługuje sam przez seam `$refresher`).
      *
@@ -1099,6 +1027,69 @@ final class OrderUiOp
             ];
         }
         return null;
+    }
+
+    /**
+     * Otwarcie formularza edycji w sesji: GET → 200 → strażnik `orderItems`
+     * → parsowanie pól (`PanelForm` + `order[_token]`).
+     *
+     * Zwraca `['ok' => true, 'url' => …, 'body' => …, 'fields' => …]`
+     * albo `['ok' => false, 'out' => …]` — gotowy wynik joba do
+     * zwrócenia z flow. `$requireItems = false` (invoice-address):
+     * brak strażnika `orderItems` (adres siedzi w innej sekcji
+     * formularza) i własna detekcja 2FA zaraz po GET.
+     *
+     * @return array{ok:bool, out?:array<string,mixed>, url?:string,
+     *               body?:string, fields?:array<string,string>}
+     */
+    private function openEditForm(ApiloClient $client, string $op, string $orderId, string $base, array $out, bool $requireItems = true): array
+    {
+        $editUrl = $this->editUrl($base, $orderId);
+        $page    = $client->fetchPageWithRellogin($editUrl);
+        $body    = (string) $page['body'];
+
+        if (200 !== (int) $page['code'] || '' === $body) {
+            $out['message'] = $this->sessionMessage($page, 'edit_get_failed');
+            if ('' !== (string) ($page['gate'] ?? '')) {
+                $out['code'] = '2fa_required'; // bramka zamknięta — brak logowania
+            }
+            $this->logger->error($op . ': GET edycji nieudany', [
+                'order' => $orderId, 'step' => 'edit_get', 'code' => (int) $page['code'],
+            ]);
+            return ['ok' => false, 'out' => $out];
+        }
+
+        $is2fa = ApiloClient::looksLike2faPage($body, (string) $page['redirect'])
+            || '' !== (string) ($page['gate'] ?? '');
+        if ($requireItems && false === stripos($body, 'orderItems')) {
+            $out['message'] = $this->sessionMessage($page, 'edit_missing_items');
+            if ($is2fa) {
+                $out['code'] = '2fa_required'; // ściana 2FA albo zamknięta bramka
+            }
+            $this->logger->error($op . ': brak kolekcji w formularzu', [
+                'order' => $orderId, 'step' => 'edit_missing_items',
+            ]);
+            return ['ok' => false, 'out' => $out];
+        }
+        if (!$requireItems && $is2fa) {
+            // Detekcja 2FA osobną ścieżką (tu NIE ma strażnika orderItems).
+            $out['code']    = '2fa_required';
+            $out['message'] = '' !== (string) ($page['gate'] ?? '')
+                ? $this->sessionMessage($page, 'edit_get_failed')
+                : ApiloClient::message2faWall();
+            return ['ok' => false, 'out' => $out];
+        }
+
+        $fields = PanelForm::extractOrderFormFields($body);
+        if ([] === $fields || !array_key_exists('order[_token]', $fields)) {
+            $out['message'] = 'parse_form_failed';
+            $this->logger->error($op . ': parsowanie formularza nieudane', [
+                'order' => $orderId, 'step' => 'parse_form',
+            ]);
+            return ['ok' => false, 'out' => $out];
+        }
+
+        return ['ok' => true, 'url' => $editUrl, 'body' => $body, 'fields' => $fields];
     }
 
     /** Pozycja wiersza na liście extractFormItems (po index) — dla wouldSubmit. */

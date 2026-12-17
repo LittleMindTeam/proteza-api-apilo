@@ -267,6 +267,11 @@ final class JobRunner
             'apilo_rest_',
             'Brak połączenia',
             'relogin_failed',
+            // Zapis ok, a budżet skończył się PRZED weryfikacją REST:
+            // mutacja jest zastosowana, powtórka jest bezpieczna
+            // (idempotencja → already_in_sync), a bez tego needle job
+            // padałby na stałe mimo udanej zmiany.
+            'verify_unavailable',
         ] as $needle) {
             if (false !== stripos($message, $needle)) {
                 return true;

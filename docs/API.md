@@ -204,7 +204,20 @@ Uwagi kontraktu:
   `items` także `code`;
 - wyczerpany budżet inline = `inline_budget_exceeded` z
   `retryable: true` (job wraca do `queued`), zanim ktokolwiek otworzy
-  sesję.
+  sesję. Próg to `Deadline::exhausted()` = `remaining() <= SLACK_S`
+  (**2 s** zapasu); wtyczka użyła tu 15 s (`MIN_OP_BUDGET_S`). Port
+  startuje flow przy każdym zapasie ≥ ~2 s — w oknie 2–15 s (strefa
+  divergencji) operacja może przejść **sukcesem** albo skończyć się
+  innym błędem transportowym (`prefetch_failed`, `edit_get_failed`,
+  `save_http_{code}` — wszystkie z retry), podczas gdy wtyczka już na
+  starcie zwracała `inline_budget_exceeded`;
+- kolejność walidacji **payload → id** (1:1 z wtyczką): te cztery trasy
+  parsują ciało żądania **zanim** sprawdzą format `{id}` ze ścieżki,
+  więc złe id + zły payload zgłasza błąd payloadu (`invalid_items`,
+  `invalid_targets`, `invalid_addr`). Pozostałe mutacje
+  (`payment-type`, `status`, `payments`, `notes`, `tags`, `document`)
+  walidują id **pierwsze** — w portcie w handlerze, we wtyczce
+  w `dispatch_op` — i tam złe id + zły payload daje błąd id.
 
 `message` w wyniku operacji: `updated`, `added`, `removed`,
 `already_in_sync`, `already_present`, `already_absent`,
@@ -268,6 +281,17 @@ Kontrakt wyniku:
 `GET /jobs/{id}` (main Bearer) — stan joba: `state`
 (`queued|running|done|failed`), `attempts`, `result`, `error`, czasy.
 **Nie ma trasy listy** — listę daje `queue.counts` w `/health`.
+
+**Retry po wyczerpaniu budżetu inline (R4):** nieudany job z
+transportowym `message` wraca do `queued` (z backoffiem), gdy `Deadline`
+jest wyczerpany — na liście igieł `isTransportFail` jest także
+`verify_unavailable`. To **świadoma poprawka kontraktu**: zapis w panelu
+już się wtedy udał, więc powtórka jest bezpieczna (idempotencja →
+`already_in_sync` / `already_present` / `already_absent`), a bez tej
+igły job padałby na stałe mimo udanej zmiany; `MAX_ATTEMPTS = 3`
+kapuje pętlę. Igła jest też w wtyczce na DEV — bez niej (wersja na
+produkcji) `verify_unavailable` przy wyczerpanym budżecie kończy job
+na stałe jako `failed`.
 
 ### Webhook SMS
 
