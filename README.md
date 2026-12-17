@@ -16,8 +16,8 @@ Standalone: cała logika siedzi w `src/`, a wołania infrastruktury
 zewnętrznych systemów; każdy port da się podmienić własną
 implementacją.
 
-> **Status: kompletny MVP** — wszystkie fazy zbudowane i przetestowane
-> (419 testów / 1728 asercji zielone; 17 testów integracyjnych MySQL
+> **Status: fazy A–C gotowe** — REST, mutacje REST i panel-flow zamówień
+> (457 testów / 1970 asercji zielone; 17 testów integracyjnych MySQL
 > pomijanych bez `PROTEZA_TEST_DSN`, z DSNem komplet).
 > Znane luki opisuje sekcja „Znane luki”.
 
@@ -160,6 +160,10 @@ GET  /products/{sku}               produkt po SKU (proxy)
 POST /orders                       utworzenie draftu (kolejka)
 POST /orders/{id}/payment-type     panel flow: zmiana formy płatności
 POST /orders/{id}/status           mutacja przez kolejkę (idempotencja)
+POST /orders/{id}/prices           panel flow: zmiana cen pozycji
+POST /orders/{id}/items            panel flow: dopisanie pozycji
+POST /orders/{id}/items:remove     panel flow: usunięcie pozycji
+POST /orders/{id}/invoice-address  panel flow: dane nabywcy na fakturę
 POST /orders/{id}/payments         wpłata (kolejka)
 POST /orders/{id}/notes            notatka (kolejka)
 POST|DELETE /orders/{id}/tags[/{tag}]  tagi (kolejka)
@@ -179,10 +183,12 @@ POST /internal/session/probe       internal Bearer (keepalive)
 3. **OAuth refresh tokena nie podpięty** — seam `ApiloRest::refresher`
    pusty, 401 = pojedynczy retry bez odświeżenia (wymaga znanego endpointu
    tokena).
-4. **Część mutacji jeszcze nieprzeniesiona** — działają `create`,
-   `payment-type`, `status`, `payment`, `note`, `tag`, `document`;
-   brakuje operacji panel-flow na ceny/pozycje/adres faktury
-   (wtyczka: faza C) i panel-fallbacku statusu (faza D).
+4. **Panel-fallback statusu jeszcze nieprzeniesiony** — działają już
+   wszystkie operacje panel-flowu (`payment-type`, `prices`, `items`,
+   `items:remove`, `invoice-address`) oraz `create`, `status`,
+   `payment`, `note`, `tag`, `document`; brakuje ratowania zmiany
+   statusu przez panel UI po błędzie REST (w wtyczce: faza D)
+   i podpięcia OAuth refresh (faza E).
 5. **Rate-limit w pamięci procesu** (`ArrayRateLimiter`) — przy wielu
    workerach podmień implementację na dzieloną (ta sama sygnatura).
 6. **Brak trasy `GET /jobs` (lista)** — kontrakt jej nie definiuje;

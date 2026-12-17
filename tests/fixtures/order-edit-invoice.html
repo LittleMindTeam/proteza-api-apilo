@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head><meta charset="utf-8"><title>Edycja zamówienia 999999123 — dane nabywcy — Apilo</title></head>
+<body>
+<div class="page">
+<form name="order" method="post" action="/order/order/edit/999999123/">
+    <input type="hidden" name="order[_token]" value="csrf-invoice-abc">
+    <input type="hidden" name="order[id]" value="999999123">
+
+    <!-- stan WYJŚCIOWY: dane puste / z innego źródła, brak flagi isInvoice -->
+    <input type="text" name="order[addressInvoice][name]" value="">
+    <input type="text" name="order[addressInvoice][companyName]" value="">
+    <input type="text" name="order[addressInvoice][companyTaxNumber]" value="">
+    <input type="text" name="order[addressInvoice][streetName]" value="ul. Stara 1">
+    <input type="text" name="order[addressInvoice][streetNumber]" value="">
+    <input type="text" name="order[addressInvoice][zipCode]" value="">
+    <input type="text" name="order[addressInvoice][city]" value="">
+    <input type="text" name="order[addressInvoice][country]" value="">
+    <input type="text" name="order[addressInvoice][email]" value="">
+    <input type="text" name="order[addressInvoice][phone]" value="">
+
+    <input type="text" name="order[number]" value="999999123">
+    <input type="text" name="order[clientName]" value="Jan Kowalski">
+    <input type="submit" name="order[button]" value="Zapisz">
+</form>
+</div>
+</body>
+</html>

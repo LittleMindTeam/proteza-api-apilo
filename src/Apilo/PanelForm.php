@@ -140,6 +140,70 @@ final class PanelForm
         );
     }
 
+    /**
+     * Pozycje kolekcji ze sparsowanych pól formularza (towary + przesyłki).
+     *
+     * @param array<string, string|list<string>> $fields
+     * @return list<array{index:int, name:string, price:float, tax:float,
+     *                    type:int|null, product:int|null, qty:float}>
+     */
+    public static function extractFormItems(array $fields): array
+    {
+        $indices = [];
+        foreach (array_keys($fields) as $key) {
+            if (preg_match('/^order\[orderItems\]\[(\d+)\]\[originalName\]$/', (string) $key, $m)) {
+                $indices[] = (int) $m[1];
+            }
+        }
+        sort($indices);
+
+        $items = [];
+        foreach ($indices as $idx) {
+            $typeRaw    = trim((string) ($fields['order[orderItems][' . $idx . '][type]'] ?? ''));
+            $productRaw = trim((string) ($fields['order[orderItems][' . $idx . '][product]'] ?? ''));
+            $items[]    = [
+                'index'   => $idx,
+                'name'    => trim((string) $fields['order[orderItems][' . $idx . '][originalName]']),
+                'price'   => OrderUiRules::parsePriceEu($fields['order[orderItems][' . $idx . '][originalPriceWithTax]'] ?? ''),
+                'tax'     => OrderUiRules::parsePriceEu($fields['order[orderItems][' . $idx . '][tax]'] ?? ''),
+                'type'    => '' !== $typeRaw ? (int) $typeRaw : null,
+                'product' => '' !== $productRaw && is_numeric($productRaw) ? (int) $productRaw : null,
+                'qty'     => OrderUiRules::parsePriceEu($fields['order[orderItems][' . $idx . '][quantity]'] ?? ''),
+            ];
+        }
+        return $items;
+    }
+
+    /**
+     * Dostępne stawki VAT w formularzu (wartości `<option>` pól tax kolekcji).
+     *
+     * `array_keys` castuje "23" na int 23 — bez `strval` ostre porównanie
+     * `in_array($tax, …, true)` ze stringiem nigdy by nie trafiło
+     * (wada oryginału: `tax_option_missing` przy każdej poprawnej stawce).
+     *
+     * @return list<string>
+     */
+    public static function formTaxOptions(string $formHtml): array
+    {
+        $opts = [];
+        if (!preg_match_all(
+            '/<select[^>]*\bname=["\']order\[orderItems\]\[\d+\]\[tax\]["\'][^>]*>(.*?)<\/select>/is',
+            $formHtml,
+            $mm
+        )) {
+            return [];
+        }
+        foreach ($mm[1] as $inner) {
+            if (!preg_match_all('/<option[^>]*\bvalue=["\']([^"\']*)["\']/i', $inner, $om)) {
+                continue;
+            }
+            foreach ($om[1] as $v) {
+                $opts[$v] = true;
+            }
+        }
+        return array_map('strval', array_keys($opts));
+    }
+
     /** @param array<string, string|list<string>> $fields */
     private static function assignField(array &$fields, string $name, string $value): void
     {

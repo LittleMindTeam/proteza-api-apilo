@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head><meta charset="utf-8"><title>Edycja zamówienia 999999123 — Apilo</title></head>
+<body>
+<div class="page">
+<form name="order" method="post" action="/order/order/edit/999999123/">
+    <input type="hidden" name="order[_token]" value="csrf-items-xyz">
+    <input type="hidden" name="order[id]" value="999999123">
+
+    <!-- wiersz 0: towar -->
+    <div class="item" data-index="0">
+        <input type="text" name="order[orderItems][0][originalName]" value="Gitarzysta SSQ JMPJMP5">
+        <input type="text" name="order[orderItems][0][product]" value="551">
+        <input type="hidden" name="order[orderItems][0][productSet]" value="">
+        <input type="hidden" name="order[orderItems][0][type]" value="1">
+        <input type="text" name="order[orderItems][0][quantity]" value="2">
+        <select name="order[orderItems][0][tax]">
+            <option value="23" selected="selected">23%</option>
+            <option value="8">8%</option>
+        </select>
+        <input type="text" name="order[orderItems][0][unit]" value="szt">
+        <input type="text" name="order[orderItems][0][originalPriceWithTax]" value="2632,00">
+        <input type="text" name="order[orderItems][0][originalPriceWithoutTax]" value="2140,65">
+    </div>
+
+    <!-- wiersz 1: usługa (type=2) — nie wolno jej usuwać -->
+    <div class="item" data-index="1">
+        <input type="text" name="order[orderItems][1][originalName]" value="Odbiór osobisty">
+        <input type="text" name="order[orderItems][1][product]" value="9">
+        <input type="hidden" name="order[orderItems][1][productSet]" value="">
+        <input type="hidden" name="order[orderItems][1][type]" value="2">
+        <input type="text" name="order[orderItems][1][quantity]" value="1">
+        <select name="order[orderItems][1][tax]">
+            <option value="23" selected="selected">23%</option>
+            <option value="8">8%</option>
+        </select>
+        <input type="text" name="order[orderItems][1][unit]" value="szt">
+        <input type="text" name="order[orderItems][1][originalPriceWithTax]" value="0,00">
+        <input type="text" name="order[orderItems][1][originalPriceWithoutTax]" value="0,00">
+    </div>
+
+    <!-- wiersz 2: drugi towar (żeby usunięcie wiersza 0 nie opróżniało zamówienia) -->
+    <div class="item" data-index="2">
+        <input type="text" name="order[orderItems][2][originalName]" value="Kolumna AKY-100">
+        <input type="text" name="order[orderItems][2][product]" value="777">
+        <input type="hidden" name="order[orderItems][2][productSet]" value="">
+        <input type="hidden" name="order[orderItems][2][type]" value="1">
+        <input type="text" name="order[orderItems][2][quantity]" value="1">
+        <select name="order[orderItems][2][tax]">
+            <option value="23" selected="selected">23%</option>
+            <option value="8">8%</option>
+        </select>
+        <input type="text" name="order[orderItems][2][unit]" value="szt">
+        <input type="text" name="order[orderItems][2][originalPriceWithTax]" value="999,00">
+        <input type="text" name="order[orderItems][2][originalPriceWithoutTax]" value="812,20">
+    </div>
+
+    <input type="submit" name="order[button]" value="Zapisz">
+</form>
+</div>
+</body>
+</html>

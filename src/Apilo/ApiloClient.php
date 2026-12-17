@@ -368,7 +368,7 @@ final class ApiloClient
      *
      * @return array{body:string, code:int, redirect:string, ok:bool, on_login:bool,
      *               on_2fa:bool, retried:bool, relogin_error:string, gate:string,
-     *               diag:array<string,mixed>}
+     *               budget:int, diag:array<string,mixed>}
      */
     public function fetchPageWithRellogin(string $url): array
     {
@@ -454,6 +454,9 @@ final class ApiloClient
             'retried'       => $retried,
             'relogin_error' => $reloginError,
             'gate'          => $gateCode,
+            // Budżet inline z ostatniego http() — operacje panel-flow mapują
+            // go na `inline_budget_exceeded` (1:1 ze wtyczką, page['budget']).
+            'budget'        => (int) ($attempt['budget'] ?? 0),
             'diag'          => $diag,
         ];
     }

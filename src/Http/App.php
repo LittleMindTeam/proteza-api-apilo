@@ -10,6 +10,8 @@ use ProtezaApi\Apilo\MapCache;
 use ProtezaApi\Apilo\MapResolver;
 use ProtezaApi\Apilo\OrderCreateOp;
 use ProtezaApi\Apilo\OrderDocumentOp;
+use ProtezaApi\Apilo\OrderUiOp;
+use ProtezaApi\Apilo\OrderUiRules;
 use ProtezaApi\Apilo\PaymentTypeOp;
 use ProtezaApi\Apilo\OrderNoteOp;
 use ProtezaApi\Apilo\OrderPaymentOp;
@@ -88,6 +90,12 @@ final class App
         $app->post('/orders', self::orderCreate($ctx));
         $app->post('/orders/{id}/payment-type', self::orderPaymentType($ctx));
         $app->post('/orders/{id}/status', self::orderStatus($ctx));
+        // Panel-flow zamówień (faza C) — kolejność jak w kontrakcie wtyczki:
+        // prices → items → items:remove → invoice-address.
+        $app->post('/orders/{id}/prices', self::orderPrices($ctx));
+        $app->post('/orders/{id}/items', self::orderItems($ctx));
+        $app->post('/orders/{id}/items:remove', self::orderItemsRemove($ctx));
+        $app->post('/orders/{id}/invoice-address', self::orderInvoiceAddress($ctx));
         $app->post('/orders/{id}/payments', self::orderPayments($ctx));
         $app->post('/orders/{id}/notes', self::orderNote($ctx));
         $app->post('/orders/{id}/tags', self::orderTag($ctx, OrderTagOp::ACTION_ATTACH));
@@ -869,6 +877,155 @@ final class App
                 PaymentTypeOp::OP,
                 $orderId,
                 ['paymentType' => (int) $resolved['paymentType']['id']],
+                $flags['idem'],
+                $flags['dry'],
+                $flags['wait']
+            );
+            return self::json($response, $out['status'], $out['body']);
+        };
+    }
+
+    /**
+     * POST /orders/{id}/prices — zmiana cen pozycji (kolejka, panel flow).
+     *
+     * Walidacja payloadu 422 PRZED koleijką (bez resolve słownika —
+     * powtórka Idempotency-Key rozstrzyga dopiero w dispatchFlags).
+     */
+    private static function orderPrices(Ctx $ctx): callable
+    {
+        return function (ServerRequestInterface $request, ResponseInterface $response, array $args) use ($ctx): ResponseInterface {
+            $orderId = trim((string) ($args['id'] ?? ''));
+            if (!self::validOrderId($orderId)) {
+                throw HttpError::of('invalid_order_id', 'Id zamówienia: 1-32 znaki ze zbioru [A-Za-z0-9._-].', 422);
+            }
+
+            $body    = (array) $request->getParsedBody();
+            $targets = OrderUiRules::parsePriceTargets($body['items'] ?? null);
+            if (null === $targets) {
+                throw HttpError::of(
+                    'invalid_items',
+                    'Pole "items" musi być niepustą listą pozycji: {sku|name, price (liczba >= 0), qty?}.',
+                    422
+                );
+            }
+
+            $flags      = self::dispatchFlags($request, $body);
+            $dispatcher = new OpDispatcher($ctx->jobs, $ctx->runner);
+            $out = $dispatcher->dispatch(
+                OrderUiOp::PRICES,
+                $orderId,
+                ['targets' => $targets],
+                $flags['idem'],
+                $flags['dry'],
+                $flags['wait']
+            );
+            return self::json($response, $out['status'], $out['body']);
+        };
+    }
+
+    /**
+     * POST /orders/{id}/items — dopisanie pozycji (kolejka, panel flow).
+     */
+    private static function orderItems(Ctx $ctx): callable
+    {
+        return function (ServerRequestInterface $request, ResponseInterface $response, array $args) use ($ctx): ResponseInterface {
+            $orderId = trim((string) ($args['id'] ?? ''));
+            if (!self::validOrderId($orderId)) {
+                throw HttpError::of('invalid_order_id', 'Id zamówienia: 1-32 znaki ze zbioru [A-Za-z0-9._-].', 422);
+            }
+
+            $body  = (array) $request->getParsedBody();
+            $items = OrderUiRules::parseAddItems($body['items'] ?? null);
+            if (null === $items) {
+                throw HttpError::of(
+                    'invalid_items',
+                    'Pole "items" musi być niepustą listą pozycji: {sku|name, price (liczba >= 0), qty? (>= 1)}.',
+                    422
+                );
+            }
+
+            $flags      = self::dispatchFlags($request, $body);
+            $dispatcher = new OpDispatcher($ctx->jobs, $ctx->runner);
+            $out = $dispatcher->dispatch(
+                OrderUiOp::ITEMS,
+                $orderId,
+                ['items' => $items],
+                $flags['idem'],
+                $flags['dry'],
+                $flags['wait']
+            );
+            return self::json($response, $out['status'], $out['body']);
+        };
+    }
+
+    /**
+     * POST /orders/{id}/items:remove — usunięcie pozycji (kolejka, panel flow).
+     */
+    private static function orderItemsRemove(Ctx $ctx): callable
+    {
+        return function (ServerRequestInterface $request, ResponseInterface $response, array $args) use ($ctx): ResponseInterface {
+            $orderId = trim((string) ($args['id'] ?? ''));
+            if (!self::validOrderId($orderId)) {
+                throw HttpError::of('invalid_order_id', 'Id zamówienia: 1-32 znaki ze zbioru [A-Za-z0-9._-].', 422);
+            }
+
+            $body    = (array) $request->getParsedBody();
+            $targets = OrderUiRules::parseRemoveTargets($body['targets'] ?? null);
+            if (null === $targets) {
+                throw HttpError::of(
+                    'invalid_targets',
+                    'Pole "targets" musi być niepustą listą celów: {sku|name, index?}.',
+                    422
+                );
+            }
+
+            $flags      = self::dispatchFlags($request, $body);
+            $dispatcher = new OpDispatcher($ctx->jobs, $ctx->runner);
+            $out = $dispatcher->dispatch(
+                OrderUiOp::REMOVE,
+                $orderId,
+                ['targets' => $targets],
+                $flags['idem'],
+                $flags['dry'],
+                $flags['wait']
+            );
+            return self::json($response, $out['status'], $out['body']);
+        };
+    }
+
+    /**
+     * POST /orders/{id}/invoice-address — dane nabywcy na fakturę (kolejka,
+     * panel flow bez prefetch REST — upstream nie ma addressInvoice).
+     * Alias pola: `address` zamiast `addr` (zgodność z naturalnym zapisem).
+     */
+    private static function orderInvoiceAddress(Ctx $ctx): callable
+    {
+        return function (ServerRequestInterface $request, ResponseInterface $response, array $args) use ($ctx): ResponseInterface {
+            $orderId = trim((string) ($args['id'] ?? ''));
+            if (!self::validOrderId($orderId)) {
+                throw HttpError::of('invalid_order_id', 'Id zamówienia: 1-32 znaki ze zbioru [A-Za-z0-9._-].', 422);
+            }
+
+            $body = (array) $request->getParsedBody();
+            $raw  = $body['addr'] ?? null;
+            if (null === $raw && isset($body['address'])) {
+                $raw = $body['address']; // "addr" wg kontraktu, "address" w naturalnym zapisie
+            }
+            $addr = OrderUiRules::parseInvoiceAddr($raw);
+            if (null === $addr) {
+                throw HttpError::of(
+                    'invalid_addr',
+                    'Pole "addr" musi być niepustym obiektem z rozpoznawanych kluczy: ' . implode(', ', OrderUiRules::invoiceAddrKeys()) . '.',
+                    422
+                );
+            }
+
+            $flags      = self::dispatchFlags($request, $body);
+            $dispatcher = new OpDispatcher($ctx->jobs, $ctx->runner);
+            $out = $dispatcher->dispatch(
+                OrderUiOp::INVOICE,
+                $orderId,
+                ['addr' => $addr],
                 $flags['idem'],
                 $flags['dry'],
                 $flags['wait']

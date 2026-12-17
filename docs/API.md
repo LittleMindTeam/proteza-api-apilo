@@ -118,6 +118,10 @@ słownikiem i kolejką).
 | `POST /orders` | utworzenie draftu — walidacja draftu przed koleijką |
 | `POST /orders/{id}/payment-type` | `{ "paymentType": … }` — **panel flow** (patrz niżej) |
 | `POST /orders/{id}/status` | `{ "status": … }` — resolve w słowniku `statuses` |
+| `POST /orders/{id}/prices` | `{ "items": [{sku\|name, price, qty?, qtyModified?}] }` — **panel flow** (patrz niżej) |
+| `POST /orders/{id}/items` | `{ "items": [{sku\|name, price, qty?}] }` — **panel flow** |
+| `POST /orders/{id}/items:remove` | `{ "targets": [{sku\|name, index?}] }` — **panel flow** |
+| `POST /orders/{id}/invoice-address` | `{ "addr": {…} }` (alias `address`) — **panel flow** |
 | `POST /orders/{id}/payments` | `{ "amount", "paymentDate", "type", "idExternal"?, "comment"? }` — walidacja pól przed koleijką, `type` resolve w `payment` |
 | `POST /orders/{id}/notes` | `{ "comment", "type": 1\|2 }` — `invalid_comment` / `invalid_note_type` |
 | `POST /orders/{id}/tags` | `{ "tag": … }` — resolve w `tags` |
@@ -148,6 +152,64 @@ Wynik operacji (`result` w odpowiedzi joba): `updated`, `paymentType`
 Ściana 2FA / zamknięta bramka = job `failed` z `code: "2fa_required"`.
 
 Idempotency-Key: max 64 znaki; walidacja = 422 `invalid_idempotency_key`.
+
+#### `POST /orders/{id}/prices|items|items:remove|invoice-address` — panel flow (UI)
+
+Cztery mutacje, których REST Apilo nie obsługuje PUT-em (albo wcale) —
+idą ścieżką formularza edycji, jak `payment-type`. Walidacja payloadu
+kończy się **422 PRZED koleijką** (zero jobów):
+
+| Trasa | Ciało | Błędy walidacji |
+|---|---|---|
+| `/prices` | `{ "items": [{ "sku"\|"name", "price" (liczba ≥ 0), "qty"?, "qtyModified"? }] }` | `invalid_items` |
+| `/items` | `{ "items": [{ "sku"\|"name", "price", "qty"? (≥ 1) }] }` | `invalid_items` |
+| `/items:remove` | `{ "targets": [{ "sku"\|"name", "index"? }] }` | `invalid_targets` |
+| `/invoice-address` | `{ "addr": {…} }` (alias `address`; klucze `name`, `companyName`, `companyTaxNumber`, `streetName`, `streetNumber`, `zipCode`, `city`, `country`, `email`, `phone`, `type`) | `invalid_addr` |
+
+Wspólny przebieg: guard (konfiguracja panelu / budżet inline) →
+**prefetch REST** (co faktycznie wymaga zmiany — de-dupe `already_*`
+przy zeru żądań; `invoice-address` prefetchu nie ma, upstream nie ma
+`addressInvoice`) → sesja panelu: GET formularza → parsowanie (CSRF,
+wiersze, stawki VAT) → dopasowanie → [`?dry_run=1`: `wouldSubmit`,
+**zero zapisu`] → POST CAŁEGO formularza z `order[button]` pustym →
+weryfikacja (REST; dla adresu faktury ponowny GET formularza,
+`verifiedVia: ui_form`).
+
+Uwagi kontraktu:
+
+- **usunięcie** kasuje WSZYSTKIE klucze `order[orderItems][{idx}][…]`
+  danego wiersza bez renumeracji pozostałych; bramki w kolejności:
+  `already_paid` → `ambiguous:{nazwa}` → `service_not_removable` →
+  `already_absent` → `cannot_remove_last_item` (zamówienia nie wolno
+  opróżnić — przesyłki się nie liczą);
+- **ceny**: format kwot niemiecki (`2799,50`); netto przeliczane tylko
+  gdy pole netto było wypełnione; `qty` wpisywane wyłącznie przy fladze
+  `qtyModified`, przed kontrolą ceny; tolerancja `0.005`;
+- **dodawanie**: `productId` ze szukajki panelu w sesji
+  (`/warehouse/product/search/?q=…`), fallback = powiązanie z innego
+  wiersza zamówienia; stawka VAT musi istnieć w formularzu;
+- **faktura**: `order[isInvoice]='1'` doklejane zawsze; sukces zapisu =
+  redirect do `/order/order/detail/`; weryfikacja porównuje tylko
+  zarządzane pola (pozostałe pola formularza przechodzą bez zmian);
+- guard `not_configured` jest **świadomie nierówny** (jak w wtyczce):
+  `prices`/`items:remove`/`invoice-address` ustawiają tylko `message`,
+  `items` także `code`;
+- wyczerpany budżet inline = `inline_budget_exceeded` z
+  `retryable: true` (job wraca do `queued`), zanim ktokolwiek otworzy
+  sesję.
+
+`message` w wyniku operacji: `updated`, `added`, `removed`,
+`already_in_sync`, `already_present`, `already_absent`,
+`already_set_in_form`, `dry_run_ok`, `missing_position:{nazwa}`,
+`no_position_match:{nazwa}`, `product_not_found:{SKU}`,
+`product_type_invalid:{SKU}`, `tax_option_missing:{stawka}`,
+`ambiguous:{nazwa}`, `service_not_removable`, `cannot_remove_last_item`,
+`already_paid`, `prefetch_failed`, `edit_get_failed`,
+`edit_missing_items`, `parse_form_failed`, `save_http_{code}`,
+`save_not_confirmed`, `verify_unavailable`, `verify_unconfirmed:{…}`,
+`remove_unconfirmed`, `not_configured`, `inline_budget_exceeded`,
+`2fa_required` (ściana 2FA / zamknięta bramka = job `failed` z
+`code: "2fa_required"`).
 
 ### Kolejka
 
@@ -186,6 +248,7 @@ wykonania inline.
 | `invalid_payment_type` / `invalid_tag` | 422 | pole nie-string/int (JSON `4.5`, `true`, tablica) |
 | `unknown_*` / `ambiguous_*` | 422 | nierozpoznany wpis słownika (+ `candidates` przy ambiguous) |
 | `invalid_amount` / `invalid_payment_date` / `invalid_id_external` / `invalid_comment` / `invalid_note_type` | 422 | walidacja pól mutacji |
+| `invalid_items` / `invalid_targets` / `invalid_addr` | 422 | payload panel-flowu (ceny / pozycje / adres faktury) przed koleijką |
 | `payment_option_missing:{id}` | 502 | opcja nieobecna w formularzu panelu (wynik joba) |
 | `apilo_rest_unavailable` | 503 | brak połączenia z Apilo / brak słownika |
 | `job_not_found` | 404 | nieznane `jobId` |
