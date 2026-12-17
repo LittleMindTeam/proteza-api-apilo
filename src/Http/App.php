@@ -8,6 +8,7 @@ use ProtezaApi\Apilo\ApiloRest;
 use ProtezaApi\Apilo\MapCache;
 use ProtezaApi\Apilo\MapResolver;
 use ProtezaApi\Apilo\OrderNoteOp;
+use ProtezaApi\Apilo\OrderPaymentOp;
 use ProtezaApi\Apilo\OrderStatusOp;
 use ProtezaApi\Apilo\OrderTagOp;
 use ProtezaApi\Core\Envelope;
@@ -78,6 +79,7 @@ final class App
         // jak we wtyczce — specyficzne ścieżki nie mogą zniknąć pod
         // wzorcem {id}).
         $app->post('/orders/{id}/status', self::orderStatus($ctx));
+        $app->post('/orders/{id}/payments', self::orderPayments($ctx));
         $app->post('/orders/{id}/notes', self::orderNote($ctx));
         $app->post('/orders/{id}/tags', self::orderTag($ctx, OrderTagOp::ACTION_ATTACH));
         $app->delete('/orders/{id}/tags/{tag}', self::orderTag($ctx, OrderTagOp::ACTION_DETACH));
@@ -576,6 +578,107 @@ final class App
     }
 
     /**
+     * POST /orders/{id}/payments — rejestracja wpłaty (kolejka).
+     *
+     * Kolejność jak we wtyczce: walidacja id → walidacje skalarne
+     * (amount/paymentDate/idExternal/comment PRZED słownikiem — literówka
+     * w kwocie nie może generować strzału w padający upstream) → resolve
+     * formy płatności (replay przed resolve) → dispatch_op.
+     */
+    private static function orderPayments(Ctx $ctx): callable
+    {
+        return function (ServerRequestInterface $request, ResponseInterface $response, array $args) use ($ctx): ResponseInterface {
+            $orderId = trim((string) ($args['id'] ?? ''));
+            if (!self::validOrderId($orderId)) {
+                throw HttpError::of('invalid_order_id', 'Id zamówienia: 1-32 znaki ze zbioru [A-Za-z0-9._-].', 422);
+            }
+
+            $body = (array) $request->getParsedBody();
+
+            $amount = OrderPaymentOp::parseAmount($body['amount'] ?? null);
+            if (null === $amount) {
+                throw HttpError::of('invalid_amount', 'Pole "amount" musi być liczbą od 0.01 do 9999999.99 (kwota wpłaty).', 422);
+            }
+            $paymentDate = OrderPaymentOp::parseDate($body['paymentDate'] ?? null);
+            if (null === $paymentDate) {
+                throw HttpError::of('invalid_payment_date', 'Pole "paymentDate" musi być datą (YYYY-MM-DD albo ISO 8601, np. 2026-12-12T20:00:00Z).', 422);
+            }
+            $idExternal = '';
+            if (isset($body['idExternal'])) {
+                // Tablica/obiekt zamiast tekstu = 422, nie warning przy rzutowaniu.
+                if (!is_scalar($body['idExternal'])) {
+                    throw HttpError::of('invalid_id_external', 'idExternal: maks. 64 znaki [a-zA-Z0-9_-.].', 422);
+                }
+                if ('' !== trim((string) $body['idExternal'])) {
+                    $idExternal = OrderPaymentOp::parseIdExternal($body['idExternal']);
+                    if (null === $idExternal) {
+                        throw HttpError::of('invalid_id_external', 'idExternal: maks. 64 znaki [a-zA-Z0-9_-.].', 422);
+                    }
+                }
+            }
+            $comment = '';
+            if (isset($body['comment'])) {
+                if (!is_scalar($body['comment'])) {
+                    throw HttpError::of('invalid_comment', 'Pole "comment" musi być tekstem do 128 znaków.', 422);
+                }
+                if ('' !== trim((string) $body['comment'])) {
+                    $comment = OrderPaymentOp::parseComment($body['comment']);
+                    if (null === $comment) {
+                        throw HttpError::of('invalid_comment', 'Pole "comment" musi być tekstem do 128 znaków.', 422);
+                    }
+                }
+            }
+
+            $raw = $body['type'] ?? null;
+            if (!is_string($raw) && !is_int($raw)) {
+                throw HttpError::of(
+                    'invalid_payment_type',
+                    'Pole "type" musi być id (liczbą), key albo nazwą formy płatności. Lista: GET /orders/payment-types.',
+                    422
+                );
+            }
+            if (is_string($raw) && strlen($raw) > 256) {
+                $raw = mb_substr($raw, 0, 256);
+            }
+
+            $flags = self::dispatchFlags($request, $body);
+
+            $resolved = self::resolveMap($ctx, 'payment', 'paymentType', 'payment_type', $raw, self::paymentMessages());
+            if (empty($resolved['ok'])) {
+                $replay = self::idempotentReplay($ctx, OrderPaymentOp::OP, $orderId, $flags['idem'], $flags['dry'], $flags['wait']);
+                if (null !== $replay) {
+                    return self::json($response, $replay['status'], $replay['body']);
+                }
+                $extra = !empty($resolved['candidates']) ? ['candidates' => $resolved['candidates']] : [];
+                throw HttpError::of((string) $resolved['code'], (string) $resolved['message'], (int) $resolved['http'], $extra);
+            }
+
+            $payload = [
+                'type'        => (int) $resolved['paymentType']['id'],
+                'amount'      => $amount,
+                'paymentDate' => $paymentDate,
+            ];
+            if ('' !== $idExternal) {
+                $payload['idExternal'] = $idExternal;
+            }
+            if ('' !== $comment) {
+                $payload['comment'] = $comment;
+            }
+
+            $dispatcher = new OpDispatcher($ctx->jobs, $ctx->runner);
+            $out = $dispatcher->dispatch(
+                OrderPaymentOp::OP,
+                $orderId,
+                $payload,
+                $flags['idem'],
+                $flags['dry'],
+                $flags['wait']
+            );
+            return self::json($response, $out['status'], $out['body']);
+        };
+    }
+
+    /**
      * POST /orders/{id}/notes — notatka do zamówienia (kolejka).
      *
      * Walidacja id → walidacji komentarza i typu → dispatch_op.
@@ -761,6 +864,16 @@ final class App
             'invalid'   => 'Pole "status" musi być id (liczbą), key (np. "STATUS_9") albo nazwą statusu (np. "W realizacji"). Lista: GET /orders/statuses.',
             'unknown'   => 'Nie rozpoznano statusu "{shown}". Lista statusów: GET /orders/statuses.',
             'ambiguous' => 'Status "{shown}" pasuje do {count} pozycji — podaj dokładniej (id albo key). Lista: GET /orders/statuses.',
+        ];
+    }
+
+    /** @return array{invalid:string, unknown:string, ambiguous:string} */
+    private static function paymentMessages(): array
+    {
+        return [
+            'invalid'   => 'Pole "paymentType" musi być id (liczbą), key (np. "PAYMENT_TYPE_CASH_CARD") albo nazwą formy płatności. Lista: GET /orders/payment-types.',
+            'unknown'   => 'Nie rozpoznano formy płatności "{shown}". Lista: GET /orders/payment-types.',
+            'ambiguous' => 'Forma płatności "{shown}" pasuje do kilku pozycji ({count}) — podaj id albo pełną nazwę.',
         ];
     }
 

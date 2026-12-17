@@ -8,6 +8,7 @@ use ProtezaApi\Apilo\ApiloClient;
 use ProtezaApi\Apilo\ApiloRest;
 use ProtezaApi\Apilo\MapCache;
 use ProtezaApi\Apilo\OrderNoteOp;
+use ProtezaApi\Apilo\OrderPaymentOp;
 use ProtezaApi\Apilo\OrderStatusOp;
 use ProtezaApi\Apilo\OrderTagOp;
 use ProtezaApi\Apilo\SmsOtpBridge;
@@ -120,6 +121,7 @@ final class Bootstrap
         // Kolejność jak w bootstrapie wtyczki: create → status → payment →
         // note → tag → document (kolejne opy dopisujemy w tym porządku).
         OrderStatusOp::register($runner, $rest, $settings, $maps['statuses'] ?? null, $logger);
+        OrderPaymentOp::register($runner, $rest, $logger);
         OrderNoteOp::register($runner, $rest, $logger);
         OrderTagOp::register($runner, $rest, $logger);
 
