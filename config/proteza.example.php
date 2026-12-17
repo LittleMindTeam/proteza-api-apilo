@@ -49,11 +49,14 @@ return [
         // Host REST BEZ sufiksu /rest/api (jak apilo_connect_api_endpoint
         // we wtyczce): kod dokleja ścieżki '/rest/api/orders/...'.
         'api_endpoint' => getenv('PROTEZA_APILO_API_ENDPOINT') ?: '',
-        // OAuth2 Apilo — token dostarcza seamy ApiloRest::tokenProvider /
-        // ::refresher podpięte w bootstrapie (faza 6).
+        // OAuth2 Apilo — token dostarczają seamy ApiloRest::tokenProvider /
+        // ::refresher podpięte w bootstrapie (faza E: OAuthRefresher).
         'access_token' => getenv('PROTEZA_APILO_ACCESS_TOKEN') ?: '',
-        'rest_client_id' => '',
-        'rest_client_secret' => '',
+        'rest_client_id' => getenv('PROTEZA_APILO_CLIENT_ID') ?: '',
+        'rest_client_secret' => getenv('PROTEZA_APILO_CLIENT_SECRET') ?: '',
+        // Refresh token (rotacja przy każdym odświeżeniu) — gdy pusty,
+        // refresher zwraca false bez żądania.
+        'refresh_token' => getenv('PROTEZA_APILO_REFRESH_TOKEN') ?: '',
     ],
 
     'sms' => [

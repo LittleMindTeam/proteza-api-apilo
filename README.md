@@ -16,9 +16,9 @@ Standalone: cała logika siedzi w `src/`, a wołania infrastruktury
 zewnętrznych systemów; każdy port da się podmienić własną
 implementacją.
 
-> **Status: fazy A–D gotowe** — REST, mutacje REST, panel-flow zamówień
-> i panel-fallback statusu
-> (484 testów / 2075 asercji zielone; 17 testów integracyjnych MySQL
+> **Status: fazy A–E gotowe** — REST, mutacje REST, panel-flow zamówień,
+> panel-fallback statusu i OAuth refresh
+> (497 testów / 2127 asercji zielone; 17 testów integracyjnych MySQL
 > pomijanych bez `PROTEZA_TEST_DSN`, z DSNem komplet).
 > Znane luki opisuje sekcja „Znane luki”.
 
@@ -63,7 +63,7 @@ i mutacje przez OAuth) — ten serwis dokłada to, czego w nim nie ma.
 | **SessionGate** | maszyna stanów sesji panelu: lock, cooldowny 300/900/3600, lockout po 4 rejectach, least-disclosure `/health` |
 | **2FA panelu** | `ApiloClient` + transport cURL z jarem cookie, auto-handshake z keepalive'u, bramka przed rate-limitem |
 | **Most SMS 2FA** | webhook `POST /webhook/sms` → skrzynka (ring buffer) → `SmsOtpBridge` wybiera świeży kod; wymienialne źródła (`SmsSourceInterface`) |
-| **Warstwa REST Apilo** | `ApiloRest` (OAuth Bearer, deadline inline), 4 słowniki przez `MapCache` (stale-while-error, backoff), proxy odczytów, mutacja `order.status` |
+| **Warstwa REST Apilo** | `ApiloRest` (OAuth Bearer, deadline inline), **OAuth refresh** (`OAuthRefresher`: rotacja refresh tokena przez `/rest/auth/token/`, single-flight pod lockiem, backoff 300 s × 4ⁿ do 6 h — klucze `PROTEZA_APILO_CLIENT_ID/CLIENT_SECRET/REFRESH_TOKEN`), 4 słowniki przez `MapCache` (stale-while-error, backoff), proxy odczytów, mutacja `order.status` |
 | **CLI** | `bin/proteza` — install / health / queue:work / queue:run / queue:recent / maps:refresh |
 | **Dashboard** | `public/dashboard.html` — health, sesja, lookup joba, słownik statusów (sekret tylko w localStorage) |
 
@@ -178,13 +178,15 @@ POST /internal/session/probe       internal Bearer (keepalive)
 
 1. **`sms.driver=pull` niezaimplementowany** — działa tylko `webhook`
    (bootstrap loguje warning i nie podpina źródła).
-2. **OAuth refresh tokena nie podpięty** — seam `ApiloRest::refresher`
-   pusty, 401 = pojedynczy retry bez odświeżenia (wymaga znanego endpointu
-   tokena; ostatnia luka fazowa — w wtyczce faza E).
-3. **Rate-limit w pamięci procesu** (`ArrayRateLimiter`) — przy wielu
+2. **Rate-limit w pamięci procesu** (`ArrayRateLimiter`) — przy wielu
    workerach podmień implementację na dzieloną (ta sama sygnatura).
-4. **Brak trasy `GET /jobs` (lista)** — kontrakt jej nie definiuje;
+3. **Brak trasy `GET /jobs` (lista)** — kontrakt jej nie definiuje;
    dashboard/pytania idą przez `/health` + `GET /jobs/{id}`.
+
+Fazy A–E portu kompletne. Refresh tokenu działa po uzupełnieniu
+`PROTEZA_APILO_CLIENT_ID` / `PROTEZA_APILO_CLIENT_SECRET` /
+`PROTEZA_APILO_REFRESH_TOKEN` — bez nich refresher pomija żądanie
+(401 = pojedynczy retry bez odświeżenia, jak przed fazą E).
 
 ## Licencja
 

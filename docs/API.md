@@ -306,3 +306,13 @@ wykonania inline.
 | `job_not_found` | 404 | nieznane `jobId` |
 | `status_change_failed` | 502 | mutacja nieudana (wynik joba) |
 | `panel_unavailable` / `panel_detail_failed` / `panel_parse_failed` / `panel_change_failed` / `status_option_missing` / `verify_failed` | 502 | fallback panelowy statusu nieudany (wynik joba; `fallbackFrom` = kod awarii REST) |
+
+**401/403 od upstreama Apilo** (to NIE jest nasze 401 `invalid_token`):
+zanim błąd powróci, `ApiloRest` jednorazowo odświeża token OAuth
+(`POST {api_endpoint}/rest/auth/token/`, `grantType=refresh_token`,
+Basic auth, rotacja pary toków) i ponawia zapytanie z nowym Bearerem.
+Gdy odświeżenie nie jest skonfigurowane (`PROTEZA_APILO_REFRESH_TOKEN`),
+backoff jest aktywny (300 s × 4ⁿ, sufit 6 h) albo zabrakło
+budżetu inline — żądanie odświeżania nie startuje i operacja kończy się
+błędem bez ponowienia. Klient nie widzi samego odświeżenia, tylko wynik
+operacji.

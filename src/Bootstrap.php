@@ -7,6 +7,7 @@ namespace ProtezaApi;
 use ProtezaApi\Apilo\ApiloClient;
 use ProtezaApi\Apilo\ApiloRest;
 use ProtezaApi\Apilo\MapCache;
+use ProtezaApi\Apilo\OAuthRefresher;
 use ProtezaApi\Apilo\OrderCreateOp;
 use ProtezaApi\Apilo\OrderDocumentOp;
 use ProtezaApi\Apilo\OrderNoteOp;
@@ -116,10 +117,14 @@ final class Bootstrap
             null !== $smsSource ? new SmsOtpBridge($smsSource, $settings, $clock, $logger) : null,
         );
 
-        $rest = new ApiloRest(new GuzzleHttpClient(), $settings, $logger);
+        $http = new GuzzleHttpClient();
+        $rest = new ApiloRest($http, $settings, $logger);
         $rest->tokenProvider = static fn (): string => (string) $settings->get('apilo.access_token', '');
-        // OAuth refresh: brak znanego endpointu tokena w kontrakcie —
-        // seam zostaje pusty (401 = pojedynczy retry bez odświeżenia).
+        // OAuth refresh (faza E): 401/403 → refresh przez token endpoint
+        // (`/rest/auth/token/`, rotacja refresh tokena) + pojedynczy retry
+        // zapytania po stronie ApiloRest. Bez konfiguracji refresher
+        // zwraca false bez żądania (status quo bez tych kluczy).
+        $rest->refresher = new OAuthRefresher($http, $settings, $clock, $logger);
 
         $maps = self::maps($rest, $settings, $clock, $logger);
         // Kolejność jak w bootstrapie wtyczki: payment-type → prices →

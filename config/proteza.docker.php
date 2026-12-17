@@ -47,6 +47,7 @@ return [
         'access_token' => getenv('PROTEZA_APILO_ACCESS_TOKEN') ?: '',
         'rest_client_id'     => getenv('PROTEZA_APILO_CLIENT_ID') ?: '',
         'rest_client_secret' => getenv('PROTEZA_APILO_CLIENT_SECRET') ?: '',
+        'refresh_token'      => getenv('PROTEZA_APILO_REFRESH_TOKEN') ?: '',
     ],
 
     'sms' => [
