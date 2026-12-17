@@ -13,8 +13,9 @@ use ProtezaApi\Tests\Support\FakeClock;
 
 /**
  * order.status: przepływ PUT + weryfikacja GET, mapowanie błędów zapisu
- * (kody kontraktu API.md §6) — BEZ fallbacku panelowego (świadoma różnica
- * wobec wtyczki, opisana w docblocku OrderStatusOp).
+ * (kody kontraktu API.md §6) — awarie kwalifikowane (0/401/403/429/5xx)
+ * trafiają do fallbacku panelowego (faza D); op BEZ wstrzykniętego
+ * klienta panelu kończy je `panel_unavailable` + `fallbackFrom`.
  */
 final class OrderStatusOpTest extends TestCase
 {
@@ -170,8 +171,10 @@ final class OrderStatusOpTest extends TestCase
         self::assertNull($out['verifiedVia']);
     }
 
-    public function testWriteTransportFailureIsRetryableUnavailable(): void
+    public function testWriteTransportFailureFallsBackToPanelRetryable(): void
     {
+        // Faza D: transport (0) kwalifikuje do panelu; bez klienta panelu
+        // wynik = panel_unavailable z fallbackFrom i dziedziczonym retry.
         $this->http->script('GET', '/orders/status/map/', 200, self::MAP);
         $this->http->script('GET', '/orders/A1/', 200, '{"status":2}');
         $this->http->failWith('PUT', '/orders/A1/status/', 'cURL error 28: timeout');
@@ -179,9 +182,9 @@ final class OrderStatusOpTest extends TestCase
         $out = $this->op->handle($this->job());
 
         self::assertFalse($out['success']);
-        self::assertSame('apilo_rest_unavailable', $out['code']);
-        self::assertTrue($out['retryable'] ?? false);
-        self::assertStringContainsString('Brak połączenia z Apilo', $out['message']);
+        self::assertSame('panel_unavailable', $out['code']);
+        self::assertSame('apilo_rest_unavailable', $out['fallbackFrom']);
+        self::assertTrue($out['retryable'] ?? false, 'transport = przejściowy — backoff dziedziczony');
     }
 
     public function testWrite400IsInvalidStatusUpstream(): void
@@ -208,19 +211,22 @@ final class OrderStatusOpTest extends TestCase
         self::assertArrayNotHasKey('retryable', $out);
     }
 
-    public function testWrite429IsRetryableStatusChangeFailed(): void
+    public function testWrite429FallsBackToPanelWithRetryInheritance(): void
     {
+        // Faza D: 429 kwalifikuje do panelu — bez wstrzykniętego klienta
+        // panel nieosiągalny, ale `retryable` DZIEDZICZONE z awarii REST.
         $this->http->script('GET', '/orders/status/map/', 200, self::MAP);
         $this->http->script('GET', '/orders/A1/', 200, '{"status":2}');
         $this->http->script('PUT', '/orders/A1/status/', 429, '{}');
 
         $out = $this->op->handle($this->job());
 
-        self::assertSame('status_change_failed', $out['code']);
-        self::assertTrue($out['retryable'] ?? false, '429/5xx = backoff i ponowienie');
+        self::assertSame('panel_unavailable', $out['code']);
+        self::assertSame('status_change_failed', $out['fallbackFrom'], 'fallbackFrom = kod awarii REST');
+        self::assertTrue($out['retryable'] ?? false, '429 = backoff i ponowienie (dziedziczone)');
     }
 
-    public function testWrite500IsRetryableStatusChangeFailed(): void
+    public function testWrite503FallsBackToPanelWithRetryInheritance(): void
     {
         $this->http->script('GET', '/orders/status/map/', 200, self::MAP);
         $this->http->script('GET', '/orders/A1/', 200, '{"status":2}');
@@ -228,23 +234,26 @@ final class OrderStatusOpTest extends TestCase
 
         $out = $this->op->handle($this->job());
 
-        self::assertSame('status_change_failed', $out['code']);
+        self::assertSame('panel_unavailable', $out['code']);
+        self::assertSame('status_change_failed', $out['fallbackFrom']);
         self::assertTrue($out['retryable'] ?? false);
     }
 
-    public function testWrite401WithoutPanelFallbackIsFinal(): void
+    public function testWrite401FallsBackToPanelButKeepsNoRetry(): void
     {
-        // Świadoma różnica: brak fazy C (fallback panelowy) → 401/403 to
-        // ostateczna odpowiedź BEZ retryu.
+        // Faza D: 401 NADAL idzie do panelu (sesja REST ≠ sesja panelu),
+        // ale REST-owa awaria 401 nie była retrywalna i panel bez
+        // własnego retryable też nie dostaje dziedzictwa (przypadek C7).
         $this->http->script('GET', '/orders/status/map/', 200, self::MAP);
         $this->http->script('GET', '/orders/A1/', 200, '{"status":2}');
         $this->http->always('PUT', '/orders/A1/status/', 401, '{}');
 
         $out = $this->op->handle($this->job());
 
-        self::assertSame('status_change_failed', $out['code']);
-        self::assertArrayNotHasKey('retryable', $out);
-        self::assertCount(3, $this->http->requests, 'jeden PUT, bez drugiej trasy');
+        self::assertSame('panel_unavailable', $out['code']);
+        self::assertSame('status_change_failed', $out['fallbackFrom']);
+        self::assertArrayNotHasKey('retryable', $out, '401 REST nie był retrywalny — brak dziedzictwa');
+        self::assertCount(3, $this->http->requests, 'jeden PUT, panel poza transportem REST');
     }
 
     public function testUnknownStatusIdNeverTouchesOrders(): void

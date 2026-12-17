@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head><title>Zamówienie | SKLEP PRZYKŁADOWY SPÓŁKA Z OGRANICZONĄ ODPOWIEDZIALNOŚCIĄ | Apilo</title></head>
+<body>
+{# Nagłówek strony detailu zamówienia — wycinek z żywego panelu
+   (your-panel.apilo.com/order/order/detail/SP000000001/, 2026-12-13),
+   przycięty do dwóch elementów, których szuka faza C:
+   badge „Status:" (odczyt stanu) i dropdown „Zmień status" (zapis —
+   GET /order/order/change-status/{nr}/{id}/{csrf}/). #}
+<div class="row static-info">
+  <div class="col-md-5 name"> Status: </div>
+  <div class="col-md-7 value">
+    <span class="btn btn-pill btn-xs text-truncate" style="background-color: color-mix(in srgb, #0abb87, black 10%); color: #fff;" title="Oczekuje na płatność - przelew tradycyjny">Oczekuje na płatność - przelew tradycyjny</span>
+    <div class="dropdown" id="order_status_change" style="display: inline-block; position: relative; top: -1px;">
+      <button class="btn btn-default dropdown-toggle btn-xs" type="button" data-toggle="dropdown">Zmień status <span class="caret"></span></button>
+      <div class="dropdown-menu order-change-status-dropdown">
+        <a class="dropdown-item" href="/order/order/change-status/SP000000001/7/maskedToken0001/" data-id="7">Nowy</a>
+        <a class="dropdown-item" href="/order/order/change-status/SP000000001/9/maskedToken0001/" data-id="9">W realizacji</a>
+        <a class="dropdown-item" href="/order/order/change-status/SP000000001/21/maskedToken0001/" data-id="21">Przyjęte</a>
+        <a class="dropdown-item" href="/order/order/change-status/SP000000001/14/maskedToken0001/" data-id="14">Wysłane</a>
+        <a class="dropdown-item" href="/order/order/change-status/SP000000001/30/maskedToken0001/" data-id="30">Oczekuje na płatność - przelew tradycyjny</a>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

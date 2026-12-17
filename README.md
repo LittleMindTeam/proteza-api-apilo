@@ -16,8 +16,9 @@ Standalone: cała logika siedzi w `src/`, a wołania infrastruktury
 zewnętrznych systemów; każdy port da się podmienić własną
 implementacją.
 
-> **Status: fazy A–C gotowe** — REST, mutacje REST i panel-flow zamówień
-> (457 testów / 1970 asercji zielone; 17 testów integracyjnych MySQL
+> **Status: fazy A–D gotowe** — REST, mutacje REST, panel-flow zamówień
+> i panel-fallback statusu
+> (478 testów / 2046 asercji zielone; 17 testów integracyjnych MySQL
 > pomijanych bez `PROTEZA_TEST_DSN`, z DSNem komplet).
 > Znane luki opisuje sekcja „Znane luki”.
 
@@ -159,7 +160,7 @@ GET  /orders/{id}/media/{document} plik dokumentu (proxy)
 GET  /products/{sku}               produkt po SKU (proxy)
 POST /orders                       utworzenie draftu (kolejka)
 POST /orders/{id}/payment-type     panel flow: zmiana formy płatności
-POST /orders/{id}/status           mutacja przez kolejkę (idempotencja)
+POST /orders/{id}/status           mutacja przez kolejkę; awaria REST → fallback panel UI
 POST /orders/{id}/prices           panel flow: zmiana cen pozycji
 POST /orders/{id}/items            panel flow: dopisanie pozycji
 POST /orders/{id}/items:remove     panel flow: usunięcie pozycji
@@ -177,21 +178,12 @@ POST /internal/session/probe       internal Bearer (keepalive)
 
 1. **`sms.driver=pull` niezaimplementowany** — działa tylko `webhook`
    (bootstrap loguje warning i nie podpina źródła).
-2. **Brak panel-fallbacku mutacji** — błąd 401/403/5xx z REST nie jest
-   ratowany przez panel UI (w wtyczce była faza C); kończy się jako
-   `status_change_failed`.
-3. **OAuth refresh tokena nie podpięty** — seam `ApiloRest::refresher`
+2. **OAuth refresh tokena nie podpięty** — seam `ApiloRest::refresher`
    pusty, 401 = pojedynczy retry bez odświeżenia (wymaga znanego endpointu
-   tokena).
-4. **Panel-fallback statusu jeszcze nieprzeniesiony** — działają już
-   wszystkie operacje panel-flowu (`payment-type`, `prices`, `items`,
-   `items:remove`, `invoice-address`) oraz `create`, `status`,
-   `payment`, `note`, `tag`, `document`; brakuje ratowania zmiany
-   statusu przez panel UI po błędzie REST (w wtyczce: faza D)
-   i podpięcia OAuth refresh (faza E).
-5. **Rate-limit w pamięci procesu** (`ArrayRateLimiter`) — przy wielu
+   tokena; ostatnia luka fazowa — w wtyczce faza E).
+3. **Rate-limit w pamięci procesu** (`ArrayRateLimiter`) — przy wielu
    workerach podmień implementację na dzieloną (ta sama sygnatura).
-6. **Brak trasy `GET /jobs` (lista)** — kontrakt jej nie definiuje;
+4. **Brak trasy `GET /jobs` (lista)** — kontrakt jej nie definiuje;
    dashboard/pytania idą przez `/health` + `GET /jobs/{id}`.
 
 ## Licencja

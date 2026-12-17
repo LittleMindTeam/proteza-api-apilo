@@ -117,7 +117,7 @@ słownikiem i kolejką).
 |---|---|
 | `POST /orders` | utworzenie draftu — walidacja draftu przed koleijką |
 | `POST /orders/{id}/payment-type` | `{ "paymentType": … }` — **panel flow** (patrz niżej) |
-| `POST /orders/{id}/status` | `{ "status": … }` — resolve w słowniku `statuses` |
+| `POST /orders/{id}/status` | `{ "status": … }` — resolve w słowniku `statuses`; **panel fallback** (patrz niżej) |
 | `POST /orders/{id}/prices` | `{ "items": [{sku\|name, price, qty?, qtyModified?}] }` — **panel flow** (patrz niżej) |
 | `POST /orders/{id}/items` | `{ "items": [{sku\|name, price, qty?}] }` — **panel flow** |
 | `POST /orders/{id}/items:remove` | `{ "targets": [{sku\|name, index?}] }` — **panel flow** |
@@ -211,6 +211,48 @@ Uwagi kontraktu:
 `2fa_required` (ściana 2FA / zamknięta bramka = job `failed` z
 `code: "2fa_required"`).
 
+#### `POST /orders/{id}/status` — panel fallback (faza D)
+
+Zmiana statusu idzie PUT-em przez REST (`{"status": <int>}`), z
+weryfikacją niezależnym GET (`verifiedVia: rest`). **Wyłącznie jako
+fallback** — gdy PUT padnie kwalifikowaną awarią, operacja automatycznie
+powtarza zmianę ścieżką panelu UI; klient nie wybiera trasy (brak pola
+`via`):
+
+| Zdarzenie | Zachowanie |
+|---|---|
+| PUT z HTTP `0, 401, 403, 429, 500, 502, 503, 504` | wejście w fallback panelowy |
+| PUT z HTTP `400` / `404` | **bez panelu** (odpowiedź definitywna: `invalid_status_upstream` / `order_not_found`) |
+| `304` z PUT | sukces `already_in_status` (kontrakt upstreama, nie błąd) |
+| `?dry_run=1` | zero PUT, zero panelu; `wouldSubmit` + `dryRun: true` |
+
+Przepływ panelowy (w sesji cookie panelu): GET detailu → badge
+„Status:" + dropdown „Zmień status" → de-duplikat `already_in_status`
+(zero zapisu) → GET linku `/order/order/change-status/{nr}/{id}/{csrf}/`
+→ read-after-write: **najpierw niezależny REST GET**, a gdy padnie —
+ponowny GET detailu i badge (`verifiedVia: rest | panel`).
+
+Kontrakt wyniku:
+
+- `fallbackFrom` = kod awarii REST, która uruchomiła panel (np.
+  `apilo_rest_unavailable`, `status_change_failed`) — obecne **tylko**
+  na ścieżce panelowej;
+- kody panelu: `panel_unavailable` (brak konfiguracji panelu),
+  `panel_detail_failed` (GET detailu nieudany), `2fa_required`
+  (ściana 2FA / zamknięta bramka), `panel_parse_failed`
+  (nieczytelny badge albo dropdown), `status_option_missing`
+  (celu nie ma w dropdownie), `panel_change_failed` (HTTP GET zmiany
+  spoza 2xx), `verify_failed` (po zapisie panel nadal pokazuje stary
+  status);
+- `retryable`: `verify_failed` zawsze; `panel_change_failed` tylko dla
+  HTTP `0, 429, 500, 502, 503, 504` (reguła panelowa — 401/403 panelu
+  to problem sesji, nie wyleczy go backoff); gdy panel padnie **bez**
+  własnego `retryable`, a awaria REST była retrywalna (0/429/5xx) —
+  `retryable` dziedziczone z niej. Przy sukcesie panelu mimo awarii
+  REST wynik jest finalny (bez `retryable`);
+- 401 REST + panel padł **bez** własnego retryu → bez `retryu`
+  (żadna ze stron nie była przejściowa w sensie backoffu).
+
 ### Kolejka
 
 `GET /jobs/{id}` (main Bearer) — stan joba: `state`
@@ -253,3 +295,4 @@ wykonania inline.
 | `apilo_rest_unavailable` | 503 | brak połączenia z Apilo / brak słownika |
 | `job_not_found` | 404 | nieznane `jobId` |
 | `status_change_failed` | 502 | mutacja nieudana (wynik joba) |
+| `panel_unavailable` / `panel_detail_failed` / `panel_parse_failed` / `panel_change_failed` / `status_option_missing` / `verify_failed` | 502 | fallback panelowy statusu nieudany (wynik joba; `fallbackFrom` = kod awarii REST) |

@@ -128,7 +128,7 @@ final class Bootstrap
         PaymentTypeOp::register($runner, $client, $rest, $logger);
         OrderUiOp::register($runner, $client, $rest, $logger);
         OrderCreateOp::register($runner, $rest, $settings, $logger);
-        OrderStatusOp::register($runner, $rest, $settings, $maps['statuses'] ?? null, $logger);
+        OrderStatusOp::register($runner, $rest, $settings, $maps['statuses'] ?? null, $logger, $client);
         OrderPaymentOp::register($runner, $rest, $logger);
         OrderNoteOp::register($runner, $rest, $logger);
         OrderTagOp::register($runner, $rest, $logger);
