@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head><meta charset="utf-8"><title>Weryfikacja dwuskładnikowa — Apilo</title></head>
+<body>
+<form action="/authorization/2fa_check/" method="post" class="twofa-form">
+    <input type="hidden" name="_csrf_token" value="tok-2fa-777">
+    <input type="hidden" name="_auth" value="authblob">
+    <input type="text" name="_auth_code" value="" inputmode="numeric" autocomplete="one-time-code">
+    <label><input type="checkbox" name="_trusted" value="1"> Ufaj temu urządzeniu</label>
+    <button type="submit">Potwierdź</button>
+</form>
+</body>
+</html>

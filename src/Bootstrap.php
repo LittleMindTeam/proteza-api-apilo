@@ -13,6 +13,7 @@ use ProtezaApi\Apilo\OrderNoteOp;
 use ProtezaApi\Apilo\OrderPaymentOp;
 use ProtezaApi\Apilo\OrderStatusOp;
 use ProtezaApi\Apilo\OrderTagOp;
+use ProtezaApi\Apilo\PaymentTypeOp;
 use ProtezaApi\Apilo\SmsOtpBridge;
 use ProtezaApi\Gate\Keepalive;
 use ProtezaApi\Gate\SessionGate;
@@ -120,8 +121,10 @@ final class Bootstrap
         // seam zostaje pusty (401 = pojedynczy retry bez odświeżenia).
 
         $maps = self::maps($rest, $settings, $clock, $logger);
-        // Kolejność jak w bootstrapie wtyczki: create → status → payment →
-        // note → tag → document (kolejne opy dopisujemy w tym porządku).
+        // Kolejność jak w bootstrapie wtyczki: payment-type → create →
+        // status → payment → note → tag → document (kolejne opy — mniej
+        // więcej w tym porządku; panele UI rejestrują się przed REST).
+        PaymentTypeOp::register($runner, $client, $rest, $logger);
         OrderCreateOp::register($runner, $rest, $settings, $logger);
         OrderStatusOp::register($runner, $rest, $settings, $maps['statuses'] ?? null, $logger);
         OrderPaymentOp::register($runner, $rest, $logger);

@@ -10,6 +10,7 @@ use ProtezaApi\Apilo\MapCache;
 use ProtezaApi\Apilo\MapResolver;
 use ProtezaApi\Apilo\OrderCreateOp;
 use ProtezaApi\Apilo\OrderDocumentOp;
+use ProtezaApi\Apilo\PaymentTypeOp;
 use ProtezaApi\Apilo\OrderNoteOp;
 use ProtezaApi\Apilo\OrderPaymentOp;
 use ProtezaApi\Apilo\OrderStatusOp;
@@ -85,6 +86,7 @@ final class App
         // wzorcem {id}).
         // Utworzenie zamówienia (kolejka) — walidacja draftu PRZED kolejką.
         $app->post('/orders', self::orderCreate($ctx));
+        $app->post('/orders/{id}/payment-type', self::orderPaymentType($ctx));
         $app->post('/orders/{id}/status', self::orderStatus($ctx));
         $app->post('/orders/{id}/payments', self::orderPayments($ctx));
         $app->post('/orders/{id}/notes', self::orderNote($ctx));
@@ -805,6 +807,68 @@ final class App
                 OrderCreateOp::OP,
                 $ref,
                 ['order' => $parsed['draft']],
+                $flags['idem'],
+                $flags['dry'],
+                $flags['wait']
+            );
+            return self::json($response, $out['status'], $out['body']);
+        };
+    }
+
+    /**
+     * POST /orders/{id}/payment-type — zmiana formy płatności przez panel UI
+     * (kolejka; REST Apilo nie ma PUT dla paymentType).
+     *
+     * Kolejność jak we wtyczce: walidacja id → walidacja pola (tylko
+     * string/int — JSON 42.5, true, tablica = 422) → limit 256 znaków →
+     * resolve w słowniku payment/map → powtórka Idempotency-Key WYGRYWA
+     * z odrzuceniem resolve (padający upstream nie psuje powtórki) →
+     * dispatch_op (async / ?wait=1 / ?dry_run=1 — dry_run parsuje
+     * formularz i zwraca wouldSubmit bez zapisu).
+     */
+    private static function orderPaymentType(Ctx $ctx): callable
+    {
+        return function (ServerRequestInterface $request, ResponseInterface $response, array $args) use ($ctx): ResponseInterface {
+            // Id PRZED resztą: tania walidacja, zanim ktokolwiek obejrzy słownik.
+            $orderId = trim((string) ($args['id'] ?? ''));
+            if (!self::validOrderId($orderId)) {
+                throw HttpError::of('invalid_order_id', 'Id zamówienia: 1-32 znaki ze zbioru [A-Za-z0-9._-].', 422);
+            }
+
+            $body = (array) $request->getParsedBody();
+            $raw = $body['paymentType'] ?? null;
+            if (!is_string($raw) && !is_int($raw)) {
+                throw HttpError::of(
+                    'invalid_payment_type',
+                    'Pole "paymentType" musi być id (liczbą), key (np. "PAYMENT_TYPE_CASH_CARD") albo nazwą formy płatności. Lista: GET /orders/payment-types.',
+                    422
+                );
+            }
+            // Limit długości PRZED resolve() — normalizacja kosztuje regexy
+            // na całym wejściu; mb_substr nie psuje UTF-8 jak substr.
+            if (is_string($raw) && strlen($raw) > 256) {
+                $raw = mb_substr($raw, 0, 256);
+            }
+
+            $flags = self::dispatchFlags($request, $body);
+
+            $resolved = self::resolveMap($ctx, 'payment', 'paymentType', 'payment_type', $raw, self::paymentMessages());
+            if (empty($resolved['ok'])) {
+                // Powtórka Idempotency-Key PRZED uznaniem błędu (scope nie
+                // zależy od payloadu — padający słownik nie psuje powtórki).
+                $replay = self::idempotentReplay($ctx, PaymentTypeOp::OP, $orderId, $flags['idem'], $flags['dry'], $flags['wait']);
+                if (null !== $replay) {
+                    return self::json($response, $replay['status'], $replay['body']);
+                }
+                $extra = !empty($resolved['candidates']) ? ['candidates' => $resolved['candidates']] : [];
+                throw HttpError::of((string) $resolved['code'], (string) $resolved['message'], (int) $resolved['http'], $extra);
+            }
+
+            $dispatcher = new OpDispatcher($ctx->jobs, $ctx->runner);
+            $out = $dispatcher->dispatch(
+                PaymentTypeOp::OP,
+                $orderId,
+                ['paymentType' => (int) $resolved['paymentType']['id']],
                 $flags['idem'],
                 $flags['dry'],
                 $flags['wait']

@@ -1,0 +1,352 @@
+[
+    {
+        "id": 1,
+        "key": "PAYMENT_TYPE_BANK_TRANSFER",
+        "name": "Przelew bankowy",
+        "description": "przelew bankowy.",
+        "isBroker": null
+    },
+    {
+        "id": 2,
+        "key": "PAYMENT_TYPE_COD",
+        "name": "Pobranie",
+        "description": "za pobraniem.",
+        "isBroker": null
+    },
+    {
+        "id": 3,
+        "key": "PAYMENT_TYPE_SERVICE_PAYU",
+        "name": "PayU",
+        "description": "serwis PayU.",
+        "isBroker": null
+    },
+    {
+        "id": 4,
+        "key": "PAYMENT_TYPE_CASH_CARD",
+        "name": "Przy odbiorze (odbiór osobisty)",
+        "description": "płatność przy odbiorze (gotówka\/karta).",
+        "isBroker": null
+    },
+    {
+        "id": 5,
+        "key": "PAYMENT_TYPE_ONLINE",
+        "name": "Przelew online",
+        "description": "przelew natychmiastowy.",
+        "isBroker": null
+    },
+    {
+        "id": 6,
+        "key": "PAYMENT_TYPE_FREE",
+        "name": "Darmowe",
+        "description": "zamówienie darmowe.",
+        "isBroker": null
+    },
+    {
+        "id": 7,
+        "key": "PAYMENT_TYPE_EXTENDED",
+        "name": "Płatność odroczona",
+        "description": "płatność odroczona.",
+        "isBroker": null
+    },
+    {
+        "id": 8,
+        "key": "PAYMENT_TYPE_SERVICE_PAYPAL",
+        "name": "PayPal",
+        "description": "serwis PayPal.",
+        "isBroker": null
+    },
+    {
+        "id": 9,
+        "key": "PAYMENT_TYPE_SERVICE_DOTPAY",
+        "name": "DotPay",
+        "description": null,
+        "isBroker": null
+    },
+    {
+        "id": 20,
+        "key": "PAYMENT_TYPE_OTHER",
+        "name": "Inne",
+        "description": "inne.",
+        "isBroker": null
+    },
+    {
+        "id": 18,
+        "key": "PAYMENT_TYPE_SERVICE_AMAZON",
+        "name": "Płatności Amazon",
+        "description": "płatność Amazon.",
+        "isBroker": null
+    },
+    {
+        "id": 24,
+        "key": "PAYMENT_TYPE_SERVICE_PRZELEWY_24",
+        "name": "Przelewy24",
+        "description": "serwis przelewy 24.",
+        "isBroker": null
+    },
+    {
+        "id": 25,
+        "key": "PAYMENT_TYPE_SERVICE_IMOJE",
+        "name": "imoje",
+        "description": "serwis imoje (ING).",
+        "isBroker": null
+    },
+    {
+        "id": 26,
+        "key": "PAYMENT_TYPE_SERVICE_IMOJE_TWISTO",
+        "name": "Twisto",
+        "description": "serwis imoje-Twisto (ING).",
+        "isBroker": null
+    },
+    {
+        "id": 30,
+        "key": "PAYMENT_TYPE_SERVICE_MBANK_MRATY",
+        "name": "mBank mRaty",
+        "description": "mBank mRaty.",
+        "isBroker": null
+    },
+    {
+        "id": 31,
+        "key": "PAYMENT_TYPE_SERVICE_MBANK_MTRANSFER",
+        "name": "mBank mTransfer",
+        "description": "mBank mTransfer.",
+        "isBroker": null
+    },
+    {
+        "id": 33,
+        "key": "PAYMENT_TYPE_SERVICE_EBAY",
+        "name": "eBay",
+        "description": "metoda płatności - eBay.",
+        "isBroker": null
+    },
+    {
+        "id": 34,
+        "key": "PAYMENT_TYPE_SERVICE_REAL",
+        "name": "Płatności Kaufland",
+        "description": "metoda płatności - Real.de.",
+        "isBroker": null
+    },
+    {
+        "id": 32,
+        "key": "PAYMENT_TYPE_SERVICE_MULTITRANSFER",
+        "name": "Multitransfer",
+        "description": "* multiTransfer.\n     *\n     * @deprecated Prawdopodobnie po przejeciu multibanku przez mbank nie bedzie używane",
+        "isBroker": null
+    },
+    {
+        "id": 35,
+        "key": "PAYMENT_TYPE_SERVICE_SANTANDER_ERATY",
+        "name": "Santander eRaty",
+        "description": "eRaty Santander Consumer Bank S.A.",
+        "isBroker": null
+    },
+    {
+        "id": 36,
+        "key": "PAYMENT_TYPE_SERVICE_BLUEMEDIA",
+        "name": "Blue Media",
+        "description": "Blue Media.",
+        "isBroker": null
+    },
+    {
+        "id": 37,
+        "key": "PAYMENT_TYPE_SERVICE_MIRAKL",
+        "name": "Płatności Modivo\/Empik",
+        "description": "metoda płatności - Mirakl.",
+        "isBroker": null
+    },
+    {
+        "id": 40,
+        "key": "PAYMENT_TYPE_SERVICE_SHOPER_ALLEGRO",
+        "name": "Allegro",
+        "description": "Allegro finanse",
+        "isBroker": null
+    },
+    {
+        "id": 45,
+        "key": "PAYMENT_TYPE_SERVICE_KLARNA",
+        "name": "Klarna",
+        "description": "Klarna.",
+        "isBroker": null
+    },
+    {
+        "id": 50,
+        "key": "PAYMENT_TYPE_SERVICE_BRAINTREE",
+        "name": "Braintree",
+        "description": "Braintree.",
+        "isBroker": null
+    },
+    {
+        "id": 52,
+        "key": "PAYMENT_TYPE_SERVICE_SEPA",
+        "name": "Polecenie zapłaty SEPA",
+        "description": "Polecenie zapłaty SEPA.",
+        "isBroker": null
+    },
+    {
+        "id": 53,
+        "key": "PAYMENT_TYPE_CREDIT_AGRICOLE",
+        "name": "Credit Agricole",
+        "description": "Credit Agricole.",
+        "isBroker": null
+    },
+    {
+        "id": 54,
+        "key": "PAYMENT_TYPE_TPAY",
+        "name": "Tpay",
+        "description": "Tpay.",
+        "isBroker": null
+    },
+    {
+        "id": 55,
+        "key": "PAYMENT_TYPE_PKO_LEASING",
+        "name": "PKO Leasing",
+        "description": "PKO Leasing.",
+        "isBroker": null
+    },
+    {
+        "id": 56,
+        "key": "PAYMENT_TYPE_LEASELINK",
+        "name": "LeaseLink",
+        "description": "LeaseLink.",
+        "isBroker": null
+    },
+    {
+        "id": 57,
+        "key": "PAYMENT_TYPE_RATY_BNP",
+        "name": "Raty BNP",
+        "description": "Raty BNP.",
+        "isBroker": null
+    },
+    {
+        "id": 58,
+        "key": "PAYMENT_TYPE_ALLEGRO_REFUND",
+        "name": "Zwrot płatności Allegro",
+        "description": "Zwrot płatności allegro.",
+        "isBroker": null
+    },
+    {
+        "id": 59,
+        "key": "PAYMENT_TYPE_SHOPIFY_PAYMENT",
+        "name": "Płatność Shopify",
+        "description": "Płatność wykonana za pomocą shopify.",
+        "isBroker": null
+    },
+    {
+        "id": 60,
+        "key": "PAYMENT_TYPE_COMFINO",
+        "name": "Comfino",
+        "description": "Comfino.",
+        "isBroker": null
+    },
+    {
+        "id": 61,
+        "key": "PAYMENT_TYPE_GIFT_CARD",
+        "name": "Kupon rabatowy",
+        "description": "Płatność wykonana za pomocą kuponu rabatowego.",
+        "isBroker": null
+    },
+    {
+        "id": 62,
+        "key": "PAYMENT_TYPE_STATIONARY_STORE_CASH_PAYMENT",
+        "name": "Sklep stacjonarny - płatność gotówką",
+        "description": "płatność w sklepie stacjonarnym przy użyciu gotówki.",
+        "isBroker": null
+    },
+    {
+        "id": 63,
+        "key": "PAYMENT_TYPE_STATIONARY_STORE_CARD_PAYMENT",
+        "name": "Sklep stacjonarny - płatność kartą",
+        "description": "płatność w sklepie stacjonarnym przy użyciu karty.",
+        "isBroker": null
+    },
+    {
+        "id": 64,
+        "key": "PAYMENT_TYPE_INPOST_PAY",
+        "name": "Inpost Pay",
+        "description": "płatność Inpost Pay.",
+        "isBroker": null
+    },
+    {
+        "id": 65,
+        "key": "PAYMENT_TYPE_INPOST_PAY_COD",
+        "name": "Inpost Pay Pobranie",
+        "description": "płatność Inpost Pay COD.",
+        "isBroker": null
+    },
+    {
+        "id": 66,
+        "key": "PAYMENT_TYPE_STRIPE_PAY",
+        "name": "Stripe",
+        "description": "Stripe.",
+        "isBroker": null
+    },
+    {
+        "id": 67,
+        "key": "PAYMENT_TYPE_AUTOPAY_PAY",
+        "name": "Autopay",
+        "description": "Autopay.",
+        "isBroker": null
+    },
+    {
+        "id": 68,
+        "key": "PAYMENT_TYPE_ALIEXPRESS",
+        "name": "Płatność Aliexpress",
+        "description": "Płatność wykonana za pomocą aliexpress.",
+        "isBroker": null
+    },
+    {
+        "id": 69,
+        "key": "PAYMENT_TYPE_PAYNOW",
+        "name": "Paynow",
+        "description": "Paynow",
+        "isBroker": null
+    },
+    {
+        "id": 70,
+        "key": "PAYMENT_TYPE_ESERVICE",
+        "name": "eService",
+        "description": "eService",
+        "isBroker": null
+    },
+    {
+        "id": 71,
+        "key": "PAYMENT_TYPE_GOPAY",
+        "name": "GoPay",
+        "description": "GoPay",
+        "isBroker": null
+    },
+    {
+        "id": 72,
+        "key": "PAYMENT_TYPE_PAYPO",
+        "name": "PayPo",
+        "description": "PayPo",
+        "isBroker": null
+    },
+    {
+        "id": 73,
+        "key": "PAYMENT_TYPE_TRADE_CREDIT_7",
+        "name": "Kredyt kupiecki 7",
+        "description": "Kredyt kupiecki 7 dni",
+        "isBroker": null
+    },
+    {
+        "id": 74,
+        "key": "PAYMENT_TYPE_TRADE_CREDIT_14",
+        "name": "Kredyt kupiecki 14",
+        "description": "Kredyt kupiecki 14 dni",
+        "isBroker": null
+    },
+    {
+        "id": 75,
+        "key": "PAYMENT_TYPE_SERVICE_TIK_TOK_SHOP",
+        "name": "Płatność TikTokShop",
+        "description": "płatność TikTokShop.",
+        "isBroker": null
+    },
+    {
+        "id": 76,
+        "key": "PAYMENT_TYPE_ZEN",
+        "name": "ZEN.com",
+        "description": "ZEN.com.",
+        "isBroker": null
+    }
+]

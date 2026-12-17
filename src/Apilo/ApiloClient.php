@@ -237,6 +237,22 @@ final class ApiloClient
         return $this->transport->request($method, $url, $postFields, $extraHeaders);
     }
 
+    /**
+     * Publiczny dostęp do transportu panelu W OBRĘBIE sesji (jara) —
+     * operacje panel-flow (payment-type, panel-fallback statusu) zapisują
+     * i odpytują formularz tym samym clientem, co fetchPageWithRellogin.
+     *
+     * Wołaj z poziomu withSession() (albo wewnątrz callbacku, który dostał
+     * clienta) — poza jarem transport zgłasza błąd.
+     *
+     * @param array<string, string|list<string>>|null $postFields pola formularza (POST).
+     * @return array{code:int, body:string, redirect:string, budget?:int}
+     */
+    public function request(string $method, string $url, ?array $postFields = null, array $extraHeaders = []): array
+    {
+        return $this->http($method, $url, $postFields, $extraHeaders);
+    }
+
     /* ================================================================== *
      * Logowanie
      * ================================================================== */
