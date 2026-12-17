@@ -7,6 +7,7 @@ namespace ProtezaApi;
 use ProtezaApi\Apilo\ApiloClient;
 use ProtezaApi\Apilo\ApiloRest;
 use ProtezaApi\Apilo\MapCache;
+use ProtezaApi\Apilo\OrderDocumentOp;
 use ProtezaApi\Apilo\OrderNoteOp;
 use ProtezaApi\Apilo\OrderPaymentOp;
 use ProtezaApi\Apilo\OrderStatusOp;
@@ -124,6 +125,7 @@ final class Bootstrap
         OrderPaymentOp::register($runner, $rest, $logger);
         OrderNoteOp::register($runner, $rest, $logger);
         OrderTagOp::register($runner, $rest, $logger);
+        OrderDocumentOp::register($runner, $rest, $settings, $clock, $maps['docTypes'] ?? null, $logger);
 
         $secret = (string) $settings->get('auth.secret', '');
         $internal = (string) $settings->get('auth.internal_secret', '');

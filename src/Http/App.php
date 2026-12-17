@@ -8,6 +8,7 @@ use ProtezaApi\Apilo\ApiloRest;
 use ProtezaApi\Apilo\DocumentReads;
 use ProtezaApi\Apilo\MapCache;
 use ProtezaApi\Apilo\MapResolver;
+use ProtezaApi\Apilo\OrderDocumentOp;
 use ProtezaApi\Apilo\OrderNoteOp;
 use ProtezaApi\Apilo\OrderPaymentOp;
 use ProtezaApi\Apilo\OrderStatusOp;
@@ -86,6 +87,10 @@ final class App
         $app->post('/orders/{id}/notes', self::orderNote($ctx));
         $app->post('/orders/{id}/tags', self::orderTag($ctx, OrderTagOp::ACTION_ATTACH));
         $app->delete('/orders/{id}/tags/{tag}', self::orderTag($ctx, OrderTagOp::ACTION_DETACH));
+
+        // Wystawienie dokumentu (kolejka, ZA flagą features.document —
+        // guard 403 przed walidacją, kolejność jak w wtyczce).
+        $app->post('/orders/{id}/document', self::orderDocument($ctx));
 
         // Odczyty dokumentów/serii i produktu — TAKŻE przed GET /orders/{id}
         // (kolejność jak we wtyczce, komentarz wyżej). Bez kolejki i bez
@@ -1033,6 +1038,104 @@ final class App
     }
 
     /**
+     * POST /orders/{id}/document — wystawienie dokumentu (ZA flagą).
+     *
+     * W v1 flaga `features.document` zwykle wyłączona → 403 `feature_off`
+     * ZANIM ktokolwiek obejrzy słownik typów (kolejność jak we wtyczce:
+     * guard → walidacja id → print/type/idExternal → resolve z powtórką
+     * Idempotency-Key PRZED uznaniem błędu słownika → dispatch_op).
+     */
+    private static function orderDocument(Ctx $ctx): callable
+    {
+        return function (ServerRequestInterface $request, ResponseInterface $response, array $args) use ($ctx): ResponseInterface {
+            // Guard PRZED walidacją — wzorzec wtyczki (feature_off 403).
+            if (!(bool) $ctx->settings->get('features.document', false)) {
+                throw HttpError::of(
+                    'feature_off',
+                    'Operacja document jest w v1 wyłączona (zakres: bez wystawiania dokumentów).',
+                    403
+                );
+            }
+
+            $orderId = trim((string) ($args['id'] ?? ''));
+            if (!self::validOrderId($orderId)) {
+                throw HttpError::of('invalid_order_id', 'Id zamówienia: 1-32 znaki ze zbioru [A-Za-z0-9._-].', 422);
+            }
+
+            $body = (array) $request->getParsedBody();
+
+            $print = null;
+            if (array_key_exists('print', $body)) {
+                if (!is_bool($body['print'])) {
+                    throw HttpError::of(
+                        'invalid_print',
+                        'Pole "print" musi być logiczne (true = wymuś druk, false = bez druku, brak = auto dla paragonu).',
+                        422
+                    );
+                }
+                $print = $body['print'];
+            }
+
+            $raw = $body['type'] ?? null;
+            if (!is_string($raw) && !is_int($raw)) {
+                throw HttpError::of(
+                    'invalid_document_type',
+                    'Pole "type" musi być id (liczbą), key (np. "E_PRO_FORMA") albo nazwą typu dokumentu. Lista: GET /orders/documents/map.',
+                    422
+                );
+            }
+            if (is_string($raw) && strlen($raw) > 256) {
+                $raw = mb_substr($raw, 0, 256);
+            }
+
+            $flags = self::dispatchFlags($request, $body);
+
+            $resolved = self::resolveMap($ctx, 'docTypes', 'docType', 'document_type', $raw, self::documentTypeMessages());
+            if (empty($resolved['ok'])) {
+                // Powtórka Idempotency-Key PRZED słownikiem (scope nie
+                // zależy od payloadu — padający upstream nie psuje powtórki).
+                $replay = self::idempotentReplay($ctx, OrderDocumentOp::OP, $orderId, $flags['idem'], $flags['dry'], $flags['wait']);
+                if (null !== $replay) {
+                    return self::json($response, $replay['status'], $replay['body']);
+                }
+                $extra = !empty($resolved['candidates']) ? ['candidates' => $resolved['candidates']] : [];
+                throw HttpError::of((string) $resolved['code'], (string) $resolved['message'], (int) $resolved['http'], $extra);
+            }
+
+            $idExternal = '';
+            if (isset($body['idExternal'])) {
+                if (!is_scalar($body['idExternal'])) {
+                    throw HttpError::of('invalid_id_external', 'idExternal: 1–36 znaków [a-zA-Z0-9_-.] (ref dokumentu).', 422);
+                }
+                if ('' !== trim((string) $body['idExternal'])) {
+                    $idExternal = OrderDocumentOp::parseIdExternal($body['idExternal']);
+                    if (null === $idExternal) {
+                        throw HttpError::of('invalid_id_external', 'idExternal: 1–36 znaków [a-zA-Z0-9_-.] (ref dokumentu).', 422);
+                    }
+                }
+            }
+
+            $dispatcher = new OpDispatcher($ctx->jobs, $ctx->runner);
+            $out = $dispatcher->dispatch(
+                OrderDocumentOp::OP,
+                $orderId,
+                [
+                    'docType'    => (int) $resolved['docType']['id'],
+                    // K1: key typu rozpoznany tym samym katalogiem, który
+                    // zobaczy job — eliminuje rozjazd cache'u mapy 12 h.
+                    'docKey'     => (string) ($resolved['docType']['key'] ?? ''),
+                    'idExternal' => $idExternal,
+                    'print'      => $print,
+                ],
+                $flags['idem'],
+                $flags['dry'],
+                $flags['wait']
+            );
+            return self::json($response, $out['status'], $out['body']);
+        };
+    }
+
+    /**
      * Rozpoznanie statusu (wąska wrzutka na wspólny resolveMap).
      *
      * @return array{ok:bool, status:?array, code:string, http:int, message:string, candidates?:array}
@@ -1139,6 +1242,16 @@ final class App
             'invalid'   => 'Pole "tag" musi być id (liczbą), key albo nazwą tagu. Lista: GET /orders/tags.',
             'unknown'   => 'Nie rozpoznano tagu "{shown}". Lista tagów: GET /orders/tags.',
             'ambiguous' => 'Tag "{shown}" pasuje do {count} pozycji — podaj dokładniej (id albo key). Lista: GET /orders/tags.',
+        ];
+    }
+
+    /** @return array{invalid:string, unknown:string, ambiguous:string} */
+    private static function documentTypeMessages(): array
+    {
+        return [
+            'invalid'   => 'Pole "type" musi być id (liczbą), key (np. "E_PRO_FORMA") albo nazwą typu dokumentu. Lista: GET /orders/documents/map.',
+            'unknown'   => 'Nie rozpoznano typu dokumentu "{shown}". Lista: GET /orders/documents/map.',
+            'ambiguous' => 'Typ dokumentu "{shown}" pasuje do kilku pozycji ({count}) — podaj id albo pełną nazwę.',
         ];
     }
 
